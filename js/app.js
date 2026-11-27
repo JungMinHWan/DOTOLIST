@@ -301,73 +301,79 @@ document.addEventListener('DOMContentLoaded', async function() {
   
   document.getElementById('searchToggleBtn').onclick = () => toggleHeader('search');
   
-  // === 메모 버튼 롱프레스(비밀편지) 및 숏클릭(메모 토글) 통합 바인딩 ===
-  const memoToggleBtn = document.getElementById('memoToggleBtn');
-  let memoLongPressTimer = null;
-  let isMemoLongPressTriggered = false;
-  let memoPressStartTime = 0;
-  const MEMO_LONG_PRESS_DURATION = 800; // 0.8초
+  // === 메모 버튼(롱프레스: 회의 기록장 / 숏클릭: 메모 토글) 및 일기장 버튼(롱프레스: 비밀편지 / 숏클릭: 일기 토글) 바인딩 ===
+  function bindShortAndLongPress(btnEl, onShortTap, onLongPress) {
+    if (!btnEl) return;
+    let pressTimer = null;
+    let longTriggered = false;
+    let startTime = 0;
+    const LONG_PRESS_MS = 800;
 
-  function startMemoPress(e) {
-    if (e.type === 'touchstart' && e.cancelable) {
-      e.preventDefault();
-    }
-    isMemoLongPressTriggered = false;
-    memoPressStartTime = Date.now();
-    
-    if (memoLongPressTimer) {
-      clearTimeout(memoLongPressTimer);
-    }
-    
-    memoLongPressTimer = setTimeout(() => {
-      isMemoLongPressTriggered = true;
-      if (navigator.vibrate) {
-        navigator.vibrate([60]);
+    function startPress(e) {
+      if (e.type === 'touchstart' && e.cancelable) {
+        e.preventDefault();
       }
-      openSecretLetterModal();
-    }, MEMO_LONG_PRESS_DURATION);
-  }
+      longTriggered = false;
+      startTime = Date.now();
+      if (pressTimer) clearTimeout(pressTimer);
 
-  function endMemoPress(e) {
-    if (memoLongPressTimer) {
-      clearTimeout(memoLongPressTimer);
-      memoLongPressTimer = null;
+      pressTimer = setTimeout(() => {
+        longTriggered = true;
+        if (navigator.vibrate) {
+          navigator.vibrate([60]);
+        }
+        onLongPress();
+      }, LONG_PRESS_MS);
     }
 
-    if (isMemoLongPressTriggered) {
-      isMemoLongPressTriggered = false;
+    function endPress(e) {
+      if (pressTimer) {
+        clearTimeout(pressTimer);
+        pressTimer = null;
+      }
+      if (longTriggered) {
+        longTriggered = false;
+        if (e.cancelable) e.preventDefault();
+        return;
+      }
+      const duration = Date.now() - startTime;
+      if (duration > 10 && (e.type === 'mouseup' || e.type === 'touchend')) {
+        onShortTap();
+      }
       if (e.cancelable) e.preventDefault();
-      return;
     }
 
-    const duration = Date.now() - memoPressStartTime;
-    if (duration > 10 && (e.type === 'mouseup' || e.type === 'touchend')) {
-      toggleHeader('memo');
+    function cancelPress() {
+      if (pressTimer) {
+        clearTimeout(pressTimer);
+        pressTimer = null;
+      }
     }
 
-    if (e.cancelable) {
-      e.preventDefault();
-    }
+    btnEl.addEventListener('mousedown', startPress);
+    btnEl.addEventListener('mouseup', endPress);
+    btnEl.addEventListener('mouseleave', cancelPress);
+    btnEl.addEventListener('touchstart', startPress, { passive: false });
+    btnEl.addEventListener('touchend', endPress, { passive: false });
+    btnEl.addEventListener('touchcancel', cancelPress);
+    btnEl.addEventListener('contextmenu', e => e.preventDefault());
   }
 
-  function cancelMemoPress(e) {
-    if (memoLongPressTimer) {
-      clearTimeout(memoLongPressTimer);
-      memoLongPressTimer = null;
+  bindShortAndLongPress(
+    document.getElementById('memoToggleBtn'),
+    () => toggleHeader('memo'),
+    () => {
+      if (window.MeetingRecorder && typeof window.MeetingRecorder.openModal === 'function') {
+        window.MeetingRecorder.openModal();
+      }
     }
-  }
+  );
 
-  memoToggleBtn.addEventListener('mousedown', startMemoPress);
-  memoToggleBtn.addEventListener('mouseup', endMemoPress);
-  memoToggleBtn.addEventListener('mouseleave', cancelMemoPress);
-
-  memoToggleBtn.addEventListener('touchstart', startMemoPress, { passive: false });
-  memoToggleBtn.addEventListener('touchend', endMemoPress, { passive: false });
-  memoToggleBtn.addEventListener('touchcancel', cancelMemoPress);
-
-  memoToggleBtn.addEventListener('contextmenu', e => e.preventDefault());
-
-  document.getElementById('diaryToggleBtn').onclick = () => toggleHeader('diary');
+  bindShortAndLongPress(
+    document.getElementById('diaryToggleBtn'),
+    () => toggleHeader('diary'),
+    () => openSecretLetterModal()
+  );
   document.getElementById('newsToggleBtn').onclick = () => toggleHeader('news');
   document.getElementById('calendarBtn').onclick = () => {
     toggleHeader('calendar');
@@ -1301,6 +1307,7 @@ function handleSwipeGesture() {
   const isNapOpen = document.getElementById('napModalOverlay') && !document.getElementById('napModalOverlay').classList.contains('hidden');
   const isFeatureSelectionOpen = document.getElementById('featureSelectionModal') && !document.getElementById('featureSelectionModal').classList.contains('hidden');
   const isSkillExportOpen = document.getElementById('skillExportModalOverlay') && !document.getElementById('skillExportModalOverlay').classList.contains('hidden');
+  const isMeetingOpen = document.getElementById('meetingModalOverlay') && !document.getElementById('meetingModalOverlay').classList.contains('hidden');
   const isSecretOpen = document.getElementById('secretLetterModalOverlay') && !document.getElementById('secretLetterModalOverlay').classList.contains('hidden');
   // 서재·매뉴얼 모달은 'show', 사전 모달은 'active' 클래스로 열림 상태를 표시함
   const isBookOpen = document.getElementById('bookShelfModalOverlay') && document.getElementById('bookShelfModalOverlay').classList.contains('show');
@@ -1309,7 +1316,7 @@ function handleSwipeGesture() {
                        (document.getElementById('reportEditorModalOverlay') && document.getElementById('reportEditorModalOverlay').classList.contains('show'));
   const isLexiconOpen = document.getElementById('lexiconModalOverlay') && document.getElementById('lexiconModalOverlay').classList.contains('active');
   
-  if (isSpenOpen || isMathOpen || isTetrisOpen || isNapOpen || isFeatureSelectionOpen || isSkillExportOpen || isSecretOpen || isBookOpen || isManualOpen || isReportOpen || isLexiconOpen) return;
+  if (isSpenOpen || isMathOpen || isTetrisOpen || isNapOpen || isFeatureSelectionOpen || isSkillExportOpen || isMeetingOpen || isSecretOpen || isBookOpen || isManualOpen || isReportOpen || isLexiconOpen) return;
 
   if(document.getElementById('searchWrapper').classList.contains('show') || 
      document.getElementById('memoWrapper').classList.contains('show') ||

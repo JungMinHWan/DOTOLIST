@@ -1851,6 +1851,173 @@ const api = {
       console.error('getExportDataByDateRange error:', e);
       return result;
     }
+  },
+
+  // === 회의 기록 (STT Meetings) 관련 API ===
+  async getMeetings(searchKeyword = '') {
+    try {
+      let query = supabaseClient
+        .from('meetings')
+        .select('*')
+        .order('meeting_date', { ascending: false })
+        .order('created_at', { ascending: false })
+        .limit(100);
+
+      if (searchKeyword && searchKeyword.trim()) {
+        const kw = searchKeyword.trim().replace(/[%_]/g, '\\$&');
+        query = query.or(`title.ilike.%${kw}%,transcript.ilike.%${kw}%,memo.ilike.%${kw}%`);
+      }
+
+      const { data, error } = await query;
+      if (error) throw error;
+      return data || [];
+    } catch (e) {
+      console.error('getMeetings error:', e);
+      return [];
+    }
+  },
+
+  async getMeetingById(meetingId) {
+    try {
+      const { data, error } = await supabaseClient
+        .from('meetings')
+        .select('*')
+        .eq('meeting_id', meetingId)
+        .maybeSingle();
+      if (error) throw error;
+      return data || null;
+    } catch (e) {
+      console.error('getMeetingById error:', e);
+      return null;
+    }
+  },
+
+  async getActiveRecordingMeeting() {
+    try {
+      const cutoffIso = new Date(Date.now() - 150 * 1000).toISOString();
+      const { data, error } = await supabaseClient
+        .from('meetings')
+        .select('*')
+        .eq('status', 'recording')
+        .gte('last_heartbeat_at', cutoffIso)
+        .order('last_heartbeat_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (error) throw error;
+      return data || null;
+    } catch (e) {
+      console.error('getActiveRecordingMeeting error:', e);
+      return null;
+    }
+  },
+
+  async createMeeting({ title, meetingDate, deviceId, deviceLabel }) {
+    try {
+      const nowIso = new Date().toISOString();
+      const { data, error } = await supabaseClient
+        .from('meetings')
+        .insert({
+          title: title || '회의 기록',
+          meeting_date: meetingDate || new Date().toISOString().slice(0, 10),
+          status: 'recording',
+          active_device_id: deviceId || null,
+          device_label: deviceLabel || null,
+          last_heartbeat_at: nowIso,
+          duration_seconds: 0,
+          transcript: '',
+          segments: [],
+          memo: '',
+          updated_at: nowIso
+        })
+        .select()
+        .single();
+      if (error) throw error;
+      return { success: true, data };
+    } catch (e) {
+      console.error('createMeeting error:', e);
+      return { success: false, error: e.message };
+    }
+  },
+
+  async appendMeetingSegment({ meetingId, seq, timeLabel, text, durationSeconds, deviceId }) {
+    try {
+      const { data, error } = await supabaseClient.rpc('append_meeting_segment', {
+        p_meeting_id: meetingId,
+        p_seq: seq,
+        p_time_label: timeLabel,
+        p_text: text || '',
+        p_duration: durationSeconds || 0,
+        p_device_id: deviceId || null
+      });
+      if (error) throw error;
+      return { success: true, data };
+    } catch (e) {
+      console.error('appendMeetingSegment error:', e);
+      return { success: false, error: e.message };
+    }
+  },
+
+  async updateMeetingHeartbeat(meetingId, durationSeconds, status = 'recording', deviceId = null) {
+    try {
+      const payload = {
+        last_heartbeat_at: new Date().toISOString(),
+        updated_at: new Date().toISOString()
+      };
+      if (typeof durationSeconds === 'number') payload.duration_seconds = durationSeconds;
+      if (status) payload.status = status;
+      if (deviceId) payload.active_device_id = deviceId;
+
+      const { data, error } = await supabaseClient
+        .from('meetings')
+        .update(payload)
+        .eq('meeting_id', meetingId)
+        .select()
+        .single();
+      if (error) throw error;
+      return { success: true, data };
+    } catch (e) {
+      console.error('updateMeetingHeartbeat error:', e);
+      return { success: false, error: e.message };
+    }
+  },
+
+  async updateMeetingMeta(meetingId, updates) {
+    try {
+      const payload = { ...updates, updated_at: new Date().toISOString() };
+      const { data, error } = await supabaseClient
+        .from('meetings')
+        .update(payload)
+        .eq('meeting_id', meetingId)
+        .select()
+        .single();
+      if (error) throw error;
+      return { success: true, data };
+    } catch (e) {
+      console.error('updateMeetingMeta error:', e);
+      return { success: false, error: e.message };
+    }
+  },
+
+  async deleteMeeting(meetingId) {
+    try {
+      const { error } = await supabaseClient
+        .from('meetings')
+        .delete()
+        .eq('meeting_id', meetingId);
+      if (error) throw error;
+      return { success: true };
+    } catch (e) {
+      console.error('deleteMeeting error:', e);
+      return { success: false, error: e.message };
+    }
+  },
+
+  async getMeetingGroqKey() {
+    return this.getVaultValue('meeting_groq_api_key');
+  },
+
+  async saveMeetingGroqKey(apiKey) {
+    return this.saveVaultValue('meeting_groq_api_key', (apiKey || '').trim());
   }
 };
 
