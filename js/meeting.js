@@ -3,32 +3,30 @@
  *
  * 설계 원칙:
  * 1. 창을 닫아도 화면에 녹음 배너나 검은 화면을 띄우지 않고 평소 GROW QUEST 화면 그대로 유지 (Screen Wake Lock으로 자동 화면 꺼짐 방지)
- * 2. 35초 단위 무결성 오디오 청크 생성 + IndexedDB 오프라인 임시 큐 저장 + 변환 성공 즉시 오디오 영구 삭제 (음성 원본 미보관)
+ * 2. 15초 단위 클로저 격리 오디오 청크 생성 + IndexedDB 오프라인 임시 큐 저장 + 변환 성공 즉시 오디오 영구 삭제 (음성 원본 미보관)
  * 3. MacBook <-> Galaxy 기기 간 중복 기록 방지 및 실시간 내용 동기화
  * 4. 1클릭 원문 복사 / AI 분석 프롬프트 포함 복사 / GROW QUEST 할 일(To-do) 즉시 추가
  */
 
 (function () {
-  const CHUNK_TICKS = 7; // 5초 * 7회 = 약 35초 단위 청크
-  const TICK_MS = 5000;
-  const MIN_SPEECH_RMS = 0.008; // 완전 무음 구간 환각 방지 임계값
+  const TICK_MS = 3000;
+  const CHUNK_TICKS = 5; // 3초 * 5회 = 약 15초마다 즉시 변환하여 누적 표시
+  const MIN_SPEECH_RMS = 0.0025; // 작은 목소리도 놓치지 않도록 낮은 임계값 적용
   const IDB_NAME = 'grow_quest_meeting_outbox_db';
   const IDB_STORE = 'audio_chunks';
-  const STALE_CHUNK_TTL_MS = 24 * 60 * 60 * 1000; // 24시간 경과 미전송 임시 조각 자동 파기
+  const STALE_CHUNK_TTL_MS = 24 * 60 * 60 * 1000;
 
-  let activeMeeting = null; // 현재 열려 있거나 녹음 중인 meetings 레코드
+  let activeMeeting = null;
   let isRecording = false;
   let isPaused = false;
   let mediaStream = null;
-  let mediaRecorder = null;
+  let currentStopRecorderFn = null; // 현재 활성 레코더를 안전하게 종료하고 큐 적재 완료까지 기다리는 함수
   let audioCtx = null;
   let analyser = null;
   let rmsTimer = null;
-  let maxChunkRms = 0;
+  const activeRmsTrackers = new Set();
 
   let currentSeq = 1;
-  let tickCount = 0;
-  let chunkParts = [];
   let recordingStartedAt = 0;
   let accumulatedSecBeforePause = 0;
   let uiClockTimer = null;
@@ -36,8 +34,10 @@
   let remotePollTimer = null;
   let wakeLockSentinel = null;
   let isFlushingQueue = false;
+  let flushPendingAgain = false;
   let cachedGroqKey = '';
   let transcriptSaveDebounce = null;
+  let lastManualEditAt = 0;
 
   function getDeviceId() {
     let id = localStorage.getItem('todo_device_id');
@@ -90,7 +90,7 @@
 
   // === IndexedDB 오프라인 안전 큐 (전송 성공 즉시 오디오 삭제) ===
   function openOutboxDB() {
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve) => {
       if (!window.indexedDB) {
         resolve(null);
         return;
@@ -195,7 +195,6 @@
     const audioBase64 = await blobToBase64(blob);
     const key = cachedGroqKey || localStorage.getItem('MEETING_GROQ_API_KEY') || '';
 
-    // 1순위: Netlify 보안 프록시 호출
     let accessToken = '';
     try {
       const { data: sessionData } = await window.supabaseClient.auth.getSession();
@@ -222,7 +221,6 @@
         return { ok: true, text: data.text || '', engine: data.engine || 'whisper' };
       }
 
-      // 로컬 개발 환경(404/405)이고 개인 Groq 키가 있으면 직접 호출 폴백
       if ((res.status === 404 || res.status === 405) && key) {
         return await transcribeDirectGroq(key, blob, mimeType, prevContext);
       }
@@ -280,7 +278,10 @@
 
   // === 큐 순차 전송 및 성공 시 오디오 즉시 영구 삭제 ===
   async function flushOutboxQueue() {
-    if (isFlushingQueue) return;
+    if (isFlushingQueue) {
+      flushPendingAgain = true;
+      return;
+    }
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       updateStatusLine('오프라인 상태: 음성 조각을 기기에 안전 보관 중 (연결 시 자동 변환)');
       return;
@@ -288,71 +289,78 @@
 
     isFlushingQueue = true;
     try {
-      const items = await getAllQueuedChunks();
-      for (const item of items) {
-        if (!item || !item.blob) {
-          if (item?.id) await deleteAudioChunk(item.id);
-          continue;
-        }
-
-        updateStatusLine(`음성 텍스트 변환 중... (구간 #${item.seq})`);
-        const prevTail = activeMeeting?.transcript ? activeMeeting.transcript.slice(-200) : '';
-        const result = await transcribeChunkBlob(item.blob, item.mimeType, prevTail);
-
-        if (result.ok) {
-          // 1) 텍스트 DB 누적 저장 (비어 있는 무음 결과라도 하트비트 갱신)
-          const saved = await window.api.appendMeetingSegment({
-            meetingId: item.meetingId,
-            seq: item.seq,
-            timeLabel: item.timeLabel,
-            text: result.text,
-            durationSeconds: item.durationSeconds,
-            deviceId: getDeviceId()
-          });
-
-          // 2) DB 반영 성공(또는 빈 텍스트 확인) 즉시 기기 내 오디오 원본 영구 삭제
-          if (saved.success || !result.text) {
-            await deleteAudioChunk(item.id);
+      do {
+        flushPendingAgain = false;
+        const items = await getAllQueuedChunks();
+        for (const item of items) {
+          if (!item || !item.blob) {
+            if (item?.id) await deleteAudioChunk(item.id);
+            continue;
           }
 
-          if (saved.success && saved.data && activeMeeting && activeMeeting.meeting_id === item.meetingId) {
-            activeMeeting = saved.data;
-            renderActiveTranscriptIfNotFocused();
-          }
+          updateStatusLine(`음성 텍스트 변환 중... (구간 #${item.seq})`);
+          const prevTail = activeMeeting?.transcript ? activeMeeting.transcript.slice(-200) : '';
+          const result = await transcribeChunkBlob(item.blob, item.mimeType, prevTail);
 
-          const badge = document.getElementById('meetingEngineBadge');
-          if (badge) {
-            badge.textContent = result.engine.includes('whisper') ? 'Whisper 무료 엔진' : '기본 음성 엔진';
-          }
-          updateStatusLine(isRecording ? '실시간 기록 및 자동 저장 중' : '변환 및 저장 완료');
-        } else {
-          if (result.code === 'NO_STT_KEY') {
-            updateStatusLine(result.error);
-            const keyPanel = document.getElementById('meetingKeyPanel');
-            if (keyPanel) keyPanel.classList.remove('hidden');
-            break;
-          }
-          if (!result.retryable) {
-            // 복구 불가능한 손상 청크는 큐 막힘 방지를 위해 폐기
-            await deleteAudioChunk(item.id);
+          if (result.ok) {
+            const saved = await window.api.appendMeetingSegment({
+              meetingId: item.meetingId,
+              seq: item.seq,
+              timeLabel: item.timeLabel,
+              text: result.text,
+              durationSeconds: item.durationSeconds,
+              deviceId: getDeviceId()
+            });
+
+            if (saved.success || !result.text) {
+              await deleteAudioChunk(item.id);
+            }
+
+            if (saved.success && saved.data && activeMeeting && activeMeeting.meeting_id === item.meetingId) {
+              activeMeeting = saved.data;
+              renderActiveTranscriptToTextarea(saved.data.transcript || '');
+            }
+
+            const badge = document.getElementById('meetingEngineBadge');
+            if (badge) {
+              badge.textContent = result.engine.includes('whisper') ? 'Whisper 무료 엔진' : '기본 음성 엔진';
+            }
+            updateStatusLine(isRecording ? '실시간 기록 및 자동 저장 중 (15초 주기)' : '변환 및 저장 완료');
           } else {
-            updateStatusLine(`일시 대기 중: ${result.error}`);
-            break;
+            if (result.code === 'NO_STT_KEY') {
+              updateStatusLine(result.error);
+              const keyPanel = document.getElementById('meetingKeyPanel');
+              if (keyPanel) keyPanel.classList.remove('hidden');
+              flushPendingAgain = false;
+              break;
+            }
+            if (!result.retryable) {
+              await deleteAudioChunk(item.id);
+            } else {
+              updateStatusLine(`재시도 대기 중: ${result.error}`);
+              flushPendingAgain = false;
+              break;
+            }
           }
         }
-      }
+      } while (flushPendingAgain);
     } finally {
       isFlushingQueue = false;
     }
   }
 
-  // === 무음 감지용 Web Audio 측정기 ===
-  function setupAudioAnalyser(stream) {
+  // === 무음 감지용 Web Audio 측정기 (AudioContext 일시중단 상태 방어 포함) ===
+  async function setupAudioAnalyser(stream) {
     cleanupAudioAnalyser();
     try {
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
       if (!AudioContextClass) return;
       audioCtx = new AudioContextClass();
+      if (audioCtx.state === 'suspended') {
+        try {
+          await audioCtx.resume();
+        } catch (_) {}
+      }
       const source = audioCtx.createMediaStreamSource(stream);
       analyser = audioCtx.createAnalyser();
       analyser.fftSize = 512;
@@ -360,19 +368,23 @@
 
       const buf = new Float32Array(analyser.fftSize);
       rmsTimer = setInterval(() => {
-        if (!analyser || isPaused) return;
+        if (!analyser || !audioCtx || audioCtx.state !== 'running' || isPaused) return;
         analyser.getFloatTimeDomainData(buf);
         let sum = 0;
         for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
         const rms = Math.sqrt(sum / buf.length);
-        if (rms > maxChunkRms) maxChunkRms = rms;
-      }, 350);
+        activeRmsTrackers.forEach((tracker) => {
+          tracker.sampled = true;
+          if (rms > tracker.max) tracker.max = rms;
+        });
+      }, 300);
     } catch (e) {
       console.warn('[Meeting] AudioAnalyser 생략:', e.message);
     }
   }
 
   function cleanupAudioAnalyser() {
+    activeRmsTrackers.clear();
     if (rmsTimer) {
       clearInterval(rmsTimer);
       rmsTimer = null;
@@ -386,102 +398,123 @@
     }
   }
 
-  // === 끊김 없는 35초 MediaRecorder 회전 (단일 MediaStream 유지로 알림음 0) ===
+  // === 클로저 완전 격리형 15초 MediaRecorder 회전 (배열 덮어쓰기 경합 100% 방지) ===
   function startRecorderSegment() {
-    if (!mediaStream || !isRecording || isPaused) return;
+    if (!mediaStream || !isRecording || isPaused || !activeMeeting) return;
 
+    const targetMeetingId = activeMeeting.meeting_id;
     const mimeType = pickSupportedMimeType();
     const options = mimeType ? { mimeType, audioBitsPerSecond: 32000 } : { audioBitsPerSecond: 32000 };
 
-    chunkParts = [];
-    tickCount = 0;
-    maxChunkRms = 0;
+    // 세그먼트별 독립 클로저 변수 (다음 레코더가 시작되어도 절대 초기화되지 않음)
+    const segParts = [];
+    let segTicks = 0;
+    let segRotated = false;
     const segStartElapsed = getElapsedSeconds();
     const segSeq = currentSeq++;
+    const segRmsTracker = { max: 0, sampled: false };
+    activeRmsTrackers.add(segRmsTracker);
 
+    let recorder;
     try {
-      mediaRecorder = new MediaRecorder(mediaStream, options);
+      recorder = new MediaRecorder(mediaStream, options);
     } catch (e) {
-      mediaRecorder = new MediaRecorder(mediaStream);
+      recorder = new MediaRecorder(mediaStream);
     }
 
-    const actualMime = mediaRecorder.mimeType || mimeType || 'audio/webm';
+    const actualMime = recorder.mimeType || mimeType || 'audio/webm';
 
-    mediaRecorder.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) {
-        chunkParts.push(ev.data);
+    let resolveStopPromise;
+    const stopPromise = new Promise((resolve) => {
+      resolveStopPromise = resolve;
+    });
+
+    const stopThisRecorder = () => {
+      segRotated = true;
+      if (recorder && recorder.state !== 'inactive') {
+        try {
+          recorder.stop();
+        } catch (_) {
+          resolveStopPromise();
+        }
+      } else {
+        resolveStopPromise();
       }
-      tickCount += 1;
-      if (tickCount >= CHUNK_TICKS && mediaRecorder && mediaRecorder.state === 'recording') {
-        rotateRecorderSegment();
+      return stopPromise;
+    };
+
+    currentStopRecorderFn = stopThisRecorder;
+
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) {
+        segParts.push(ev.data);
+      }
+      segTicks += 1;
+      if (!segRotated && segTicks >= CHUNK_TICKS && recorder.state === 'recording') {
+        segRotated = true;
+        // 1) 다음 세그먼트 레코더를 먼저 즉시 시작해 0ms 끊김 없이 이어받기
+        if (isRecording && !isPaused && mediaStream) {
+          startRecorderSegment();
+        }
+        // 2) 현재 레코더를 안전하게 종료하여 onstop에서 이 세그먼트의 segParts를 큐에 적재
+        try {
+          recorder.stop();
+        } catch (_) {}
       }
     };
 
-    mediaRecorder.onstop = async () => {
-      const parts = chunkParts.slice();
-      const peakRms = maxChunkRms;
-      chunkParts = [];
+    recorder.onstop = async () => {
+      activeRmsTrackers.delete(segRmsTracker);
+      try {
+        const totalBytes = segParts.reduce((acc, b) => acc + (b.size || 0), 0);
+        const analyserValid = Boolean(analyser && audioCtx && audioCtx.state === 'running' && segRmsTracker.sampled && segRmsTracker.max > 0);
+        const hasSpeech = !analyserValid || segRmsTracker.max >= MIN_SPEECH_RMS;
 
-      // 완전 무음 구간이 아니거나 analyser가 없는 환경에서만 전송
-      const hasSpeech = !analyser || peakRms >= MIN_SPEECH_RMS;
-      const totalBytes = parts.reduce((acc, b) => acc + (b.size || 0), 0);
-
-      if (parts.length > 0 && totalBytes > 1200 && hasSpeech && activeMeeting) {
-        const blob = new Blob(parts, { type: actualMime });
-        const chunkItem = {
-          id: `${activeMeeting.meeting_id}_${String(segSeq).padStart(5, '0')}`,
-          meetingId: activeMeeting.meeting_id,
-          seq: segSeq,
-          timeLabel: formatMMSS(segStartElapsed),
-          durationSeconds: getElapsedSeconds(),
-          mimeType: actualMime,
-          blob,
-          createdAt: Date.now()
-        };
-        const stored = await enqueueAudioChunk(chunkItem);
-        if (stored) {
-          flushOutboxQueue();
-        } else {
-          // IndexedDB 미지원 시 메모리에서 직접 전송 후 파기
-          const res = await transcribeChunkBlob(blob, actualMime, activeMeeting.transcript || '');
-          if (res.ok && res.text) {
-            const saved = await window.api.appendMeetingSegment({
-              meetingId: activeMeeting.meeting_id,
-              seq: segSeq,
-              timeLabel: chunkItem.timeLabel,
-              text: res.text,
-              durationSeconds: chunkItem.durationSeconds,
-              deviceId: getDeviceId()
-            });
-            if (saved.success && saved.data) {
-              activeMeeting = saved.data;
-              renderActiveTranscriptIfNotFocused();
+        if (segParts.length > 0 && totalBytes > 800 && hasSpeech) {
+          const blob = new Blob(segParts, { type: actualMime });
+          const chunkItem = {
+            id: `${targetMeetingId}_${String(segSeq).padStart(5, '0')}`,
+            meetingId: targetMeetingId,
+            seq: segSeq,
+            timeLabel: formatMMSS(segStartElapsed),
+            durationSeconds: getElapsedSeconds(),
+            mimeType: actualMime,
+            blob,
+            createdAt: Date.now()
+          };
+          const stored = await enqueueAudioChunk(chunkItem);
+          if (stored) {
+            flushOutboxQueue();
+          } else {
+            const res = await transcribeChunkBlob(blob, actualMime, activeMeeting?.transcript || '');
+            if (res.ok && res.text) {
+              const saved = await window.api.appendMeetingSegment({
+                meetingId: targetMeetingId,
+                seq: segSeq,
+                timeLabel: chunkItem.timeLabel,
+                text: res.text,
+                durationSeconds: chunkItem.durationSeconds,
+                deviceId: getDeviceId()
+              });
+              if (saved.success && saved.data && activeMeeting && activeMeeting.meeting_id === targetMeetingId) {
+                activeMeeting = saved.data;
+                renderActiveTranscriptToTextarea(saved.data.transcript || '');
+              }
             }
           }
         }
+      } finally {
+        resolveStopPromise();
       }
     };
 
-    mediaRecorder.start(TICK_MS);
-  }
-
-  function rotateRecorderSegment() {
-    if (!mediaRecorder) return;
-    const prev = mediaRecorder;
-    mediaRecorder = null;
-    try {
-      if (prev.state !== 'inactive') prev.stop();
-    } catch (_) {}
-    if (isRecording && !isPaused && mediaStream) {
-      startRecorderSegment();
-    }
+    recorder.start(TICK_MS);
   }
 
   // === 회의 시작 / 일시정지 / 종료 ===
   async function startMeetingRecording(forceOverride = false) {
     if (isRecording && !isPaused) return;
 
-    // 일시정지 상태에서 재개하는 경우
     if (isRecording && isPaused) {
       isPaused = false;
       recordingStartedAt = Date.now();
@@ -494,11 +527,10 @@
         window.api.updateMeetingHeartbeat(activeMeeting.meeting_id, getElapsedSeconds(), 'recording', getDeviceId());
       }
       syncControlButtons();
-      updateStatusLine('회의 기록을 다시 시작했습니다.');
+      updateStatusLine('회의 기록을 다시 시작했습니다 (15초마다 자동 변환)');
       return;
     }
 
-    // 다른 기기에서 이미 기록 중인지 확인 (중복 기록·비용 방지)
     if (!forceOverride) {
       const remoteActive = await window.api.getActiveRecordingMeeting();
       if (remoteActive && remoteActive.active_device_id && remoteActive.active_device_id !== getDeviceId()) {
@@ -510,7 +542,6 @@
       }
     }
 
-    // 마이크 권한 요청
     try {
       mediaStream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -534,7 +565,6 @@
     const chosenTitle = titleInput && titleInput.value.trim() ? titleInput.value.trim() : defaultTitle;
     const targetDate = typeof currentMetricsDate === 'string' && currentMetricsDate ? currentMetricsDate : now.toISOString().slice(0, 10);
 
-    // 기존 선택된 빈 회의가 아니면 새 회의 레코드 생성
     if (!activeMeeting || activeMeeting.transcript || activeMeeting.status === 'completed') {
       const created = await window.api.createMeeting({
         title: chosenTitle,
@@ -550,6 +580,8 @@
       activeMeeting = created.data;
       currentSeq = 1;
       accumulatedSecBeforePause = 0;
+      const area = document.getElementById('meetingTranscriptArea');
+      if (area) area.value = '';
     } else {
       const existingSegs = Array.isArray(activeMeeting.segments) ? activeMeeting.segments : [];
       currentSeq = existingSegs.length > 0 ? Math.max(...existingSegs.map((s) => Number(s.seq) || 0)) + 1 : 1;
@@ -563,12 +595,12 @@
     isPaused = false;
     recordingStartedAt = Date.now();
 
-    setupAudioAnalyser(mediaStream);
+    await setupAudioAnalyser(mediaStream);
     await acquireWakeLock();
     startRecorderSegment();
     startTimers();
     syncControlButtons();
-    updateStatusLine('실시간 기록 중 (창을 닫아도 평소 GROW QUEST 화면에서 계속 기록됩니다)');
+    updateStatusLine('실시간 기록 중 (약 15초마다 아래 메모창에 대화 내용이 자동으로 쌓입니다)');
   }
 
   async function pauseMeetingRecording() {
@@ -576,49 +608,60 @@
     isPaused = true;
     accumulatedSecBeforePause = getElapsedSeconds();
 
-    if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-      try { mediaRecorder.stop(); } catch (_) {}
+    const stopFn = currentStopRecorderFn;
+    currentStopRecorderFn = null;
+    if (stopFn) {
+      await stopFn();
     }
-    mediaRecorder = null;
 
     await releaseWakeLock();
     if (activeMeeting) {
       await window.api.updateMeetingHeartbeat(activeMeeting.meeting_id, accumulatedSecBeforePause, 'paused', getDeviceId());
     }
     syncControlButtons();
-    updateStatusLine('일시정지됨 (방금까지의 음성 조각을 텍스트로 변환합니다)');
+    updateStatusLine('일시정지됨 — 방금까지의 음성을 텍스트로 변환 중...');
+    await flushOutboxQueue();
   }
 
   async function stopMeetingRecording() {
     if (!isRecording) return;
     const finalDuration = getElapsedSeconds();
+    const closingMeetingId = activeMeeting ? activeMeeting.meeting_id : null;
+
     isRecording = false;
     isPaused = false;
-
     stopTimers();
+    syncControlButtons();
+    updateStatusLine('회의 기록 종료 — 마지막 음성 조각을 텍스트로 변환 중...');
 
-    if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-      try { mediaRecorder.stop(); } catch (_) {}
+    // 1) 현재 레코더의 마지막 조각이 IndexedDB 큐에 완전히 들어갈 때까지 대기
+    const stopFn = currentStopRecorderFn;
+    currentStopRecorderFn = null;
+    if (stopFn) {
+      await stopFn();
     }
-    mediaRecorder = null;
+
     cleanupAudioAnalyser();
     stopStreamTracks();
     await releaseWakeLock();
 
-    if (activeMeeting) {
-      const res = await window.api.updateMeetingMeta(activeMeeting.meeting_id, {
+    // 2) 큐에 남은 모든 음성 조각을 전사하여 DB에 반영 완료
+    await flushOutboxQueue();
+
+    // 3) 전사가 모두 끝난 뒤 최종 상태(completed)만 업데이트하여 텍스트 유실 방지
+    if (closingMeetingId) {
+      const res = await window.api.updateMeetingMeta(closingMeetingId, {
         status: 'completed',
         duration_seconds: finalDuration,
         active_device_id: null
       });
-      if (res.success && res.data) activeMeeting = res.data;
+      if (res.success && res.data) {
+        activeMeeting = res.data;
+        renderActiveTranscriptToTextarea(res.data.transcript || '');
+      }
     }
 
-    syncControlButtons();
-    updateStatusLine('회의 기록 종료 — 마지막 음성 조각 변환을 마무리하는 중...');
-    setTimeout(() => {
-      flushOutboxQueue();
-    }, 400);
+    updateStatusLine('회의 기록 및 텍스트 저장 완료');
   }
 
   function stopStreamTracks() {
@@ -669,7 +712,7 @@
       const fresh = await window.api.getMeetingById(meetingId);
       if (fresh) {
         activeMeeting = fresh;
-        renderActiveTranscriptIfNotFocused();
+        renderActiveTranscriptToTextarea(fresh.transcript || '');
         const timerEl = document.getElementById('meetingTimerText');
         if (timerEl) timerEl.textContent = formatMMSS(fresh.duration_seconds || 0);
         if (fresh.status === 'completed') {
@@ -678,7 +721,7 @@
           stopRemoteViewerPolling();
         }
       }
-    }, 7000);
+    }, 6000);
   }
 
   function stopRemoteViewerPolling() {
@@ -697,15 +740,16 @@
     }
   }
 
-  function renderActiveTranscriptIfNotFocused() {
+  function renderActiveTranscriptToTextarea(text) {
     const area = document.getElementById('meetingTranscriptArea');
-    if (!area || !activeMeeting) return;
-    if (document.activeElement !== area) {
-      const shouldStickBottom = area.scrollTop + area.clientHeight >= area.scrollHeight - 40;
-      area.value = activeMeeting.transcript || '';
-      if (shouldStickBottom) {
-        area.scrollTop = area.scrollHeight;
-      }
+    if (!area) return;
+    // 사용자가 최근 2.5초 이내에 직접 키보드로 수정 중인 경우가 아니면 항상 최신 변환 결과를 즉시 표시
+    if (Date.now() - lastManualEditAt < 2500) return;
+
+    const wasNearBottom = area.scrollTop + area.clientHeight >= area.scrollHeight - 50;
+    area.value = text || '';
+    if (wasNearBottom) {
+      area.scrollTop = area.scrollHeight;
     }
   }
 
@@ -890,7 +934,6 @@
 
     if (typeof closeAllHeaders === 'function') closeAllHeaders();
 
-    // 저장된 Groq 무료 키 동기화 로드
     if (!cachedGroqKey) {
       cachedGroqKey = localStorage.getItem('MEETING_GROQ_API_KEY') || '';
       window.api.getMeetingGroqKey().then((vKey) => {
@@ -912,7 +955,6 @@
     overlay.classList.remove('hidden');
     document.body.style.overflow = 'hidden';
 
-    // 내 기기가 녹음 중이 아닐 때 다른 기기에서 진행 중인 회의가 있는지 자동 확인
     if (!isRecording) {
       const remoteActive = await window.api.getActiveRecordingMeeting();
       if (remoteActive && remoteActive.active_device_id && remoteActive.active_device_id !== getDeviceId()) {
@@ -923,6 +965,11 @@
         return;
       } else {
         hideRemoteLockBanner();
+        // 이미 선택된 회의가 있다면 최신 DB 본문 동기화
+        if (activeMeeting && activeMeeting.meeting_id) {
+          const fresh = await window.api.getMeetingById(activeMeeting.meeting_id);
+          if (fresh) activeMeeting = fresh;
+        }
       }
     }
 
@@ -949,7 +996,6 @@
       if (e.target === overlay) closeModal();
     });
 
-    // 무료 키 설정 패널 열기/저장
     const keyPanel = document.getElementById('meetingKeyPanel');
     const keyInput = document.getElementById('meetingGroqKeyInput');
     document.getElementById('btnOpenMeetingKeyPanel')?.addEventListener('click', () => {
@@ -979,11 +1025,9 @@
       flushOutboxQueue();
     });
 
-    // 탭 전환
     document.getElementById('tabMeetingCurrent')?.addEventListener('click', () => switchMeetingTab('current'));
     document.getElementById('tabMeetingHistory')?.addEventListener('click', () => switchMeetingTab('history'));
 
-    // 녹음 컨트롤
     document.getElementById('btnMeetingStart')?.addEventListener('click', () => startMeetingRecording(false));
     document.getElementById('btnMeetingPause')?.addEventListener('click', pauseMeetingRecording);
     document.getElementById('btnMeetingStop')?.addEventListener('click', stopMeetingRecording);
@@ -996,7 +1040,6 @@
       startMeetingRecording(true);
     });
 
-    // 새 회의 세션 준비
     document.getElementById('btnMeetingNewSession')?.addEventListener('click', () => {
       if (isRecording) return;
       activeMeeting = null;
@@ -1005,7 +1048,6 @@
       updateStatusLine('새 회의를 기록할 준비가 되었습니다.');
     });
 
-    // 제목 및 전사 본문 수동 편집 시 자동 저장
     const titleInput = document.getElementById('meetingTitleInput');
     titleInput?.addEventListener('change', async () => {
       if (activeMeeting && titleInput.value.trim()) {
@@ -1016,6 +1058,7 @@
 
     const transcriptArea = document.getElementById('meetingTranscriptArea');
     transcriptArea?.addEventListener('input', () => {
+      lastManualEditAt = Date.now();
       if (!activeMeeting) return;
       clearTimeout(transcriptSaveDebounce);
       transcriptSaveDebounce = setTimeout(async () => {
@@ -1027,7 +1070,6 @@
       }, 700);
     });
 
-    // 복사 버튼 2종
     document.getElementById('btnCopyMeetingRaw')?.addEventListener('click', function () {
       const txt = transcriptArea ? transcriptArea.value.trim() : '';
       if (!txt) {
@@ -1049,7 +1091,6 @@
       copyTextWithFeedback(this, fullPrompt);
     });
 
-    // 회의 창에서 바로 To-do 등록
     const quickInput = document.getElementById('meetingQuickTaskInput');
     const quickDate = document.getElementById('meetingQuickTaskDate');
     const handleQuickAddTask = async () => {
@@ -1078,7 +1119,6 @@
       }
     });
 
-    // 과거 기록 검색 및 열기/삭제
     const searchInput = document.getElementById('meetingSearchInput');
     let searchTimer = null;
     searchInput?.addEventListener('input', () => {
@@ -1122,19 +1162,16 @@
       }
     });
 
-    // 네트워크 복구 시 미전송 오디오 조각 즉시 변환 후 삭제
     window.addEventListener('online', () => {
       flushOutboxQueue();
     });
 
-    // 화면 복귀 시 녹음 중이면 Wake Lock 자동 재획득
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && isRecording && !isPaused) {
         acquireWakeLock();
       }
     });
 
-    // 기동 시 만료된 임시 조각 청소 및 미전송분 처리
     purgeExpiredChunks().then(() => {
       flushOutboxQueue();
     });
