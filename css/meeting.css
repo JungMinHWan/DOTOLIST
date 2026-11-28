@@ -1,11 +1,11 @@
-/* === GROW QUEST 회의 기록장 (STT Meeting Recorder) 스타일 === */
+/* === GROW QUEST 심플 회의록 스타일 === */
 .meeting-modal-overlay {
   position: fixed;
   inset: 0;
   z-index: 3200;
-  background: rgba(15, 23, 42, 0.55);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  background: rgba(15, 23, 42, 0.5);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -20,10 +20,10 @@
   background: var(--card-bg, #ffffff);
   color: var(--text-main, #191f28);
   width: 100%;
-  max-width: 620px;
-  max-height: 90vh;
+  max-width: 540px;
+  max-height: 86vh;
   border-radius: 20px;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.22);
   border: 1px solid var(--border-color, #ececee);
   display: flex;
   flex-direction: column;
@@ -34,53 +34,30 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 16px 20px 12px;
+  padding: 14px 18px 10px;
   border-bottom: 1px solid var(--border-color, #ececee);
-  gap: 8px;
 }
 
-.meeting-modal-title-group {
+.meeting-tabs {
   display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.meeting-modal-title {
-  font-size: 17px;
-  font-weight: 800;
-  color: var(--text-main, #191f28);
-}
-
-.meeting-engine-badge {
-  font-size: 11px;
-  font-weight: 700;
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: var(--theme-light-bg, #f1f3f5);
-  color: var(--theme-primary-dark, #343a40);
-}
-
-.meeting-header-actions {
-  display: flex;
-  align-items: center;
   gap: 6px;
 }
 
-.meeting-key-toggle-btn {
+.meeting-tab {
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: none;
   background: var(--bg-color, #f7f7f8);
-  border: 1px solid var(--border-color, #ececee);
-  color: #475569;
-  border-radius: 8px;
-  padding: 6px 10px;
-  font-size: 12px;
-  font-weight: 700;
+  color: #64748b;
+  font-size: 13.5px;
+  font-weight: 800;
   cursor: pointer;
   transition: all 0.15s ease;
 }
 
-.meeting-key-toggle-btn:hover {
-  border-color: var(--theme-primary, #1e40af);
-  color: var(--theme-primary, #1e40af);
+.meeting-tab.active {
+  background: var(--theme-primary, #1e40af);
+  color: #ffffff;
 }
 
 .meeting-close-btn {
@@ -102,72 +79,15 @@
   color: #dc2626;
 }
 
-/* 무료 키 설정 패널 */
-.meeting-key-panel {
-  background: #f8fafc;
-  border-bottom: 1px solid var(--border-color, #ececee);
-  padding: 12px 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.meeting-key-panel.hidden {
-  display: none !important;
-}
-
-.meeting-key-guide {
-  font-size: 12px;
-  line-height: 1.5;
-  color: #475569;
-}
-
-.meeting-key-guide a {
-  color: var(--theme-primary, #1e40af);
-  font-weight: 700;
-  text-decoration: underline;
-}
-
-.meeting-key-row {
-  display: flex;
-  gap: 8px;
-}
-
-.meeting-key-input {
-  flex: 1;
-  padding: 8px 12px;
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  font-size: 13px;
-  outline: none;
-}
-
-.meeting-key-input:focus {
-  border-color: var(--theme-primary, #1e40af);
-}
-
-.meeting-key-save-btn {
-  background: var(--theme-primary, #1e40af);
-  color: #ffffff;
-  border: none;
-  border-radius: 8px;
-  padding: 0 14px;
-  font-size: 12.5px;
-  font-weight: 700;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
 /* 타 기기 중복 녹음 감지 배너 */
 .meeting-remote-banner {
   background: #eff6ff;
   border-bottom: 1px solid #bfdbfe;
-  padding: 10px 20px;
+  padding: 8px 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .meeting-remote-banner.hidden {
@@ -175,7 +95,7 @@
 }
 
 .meeting-remote-text {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 700;
   color: #1e3a8a;
 }
@@ -185,45 +105,17 @@
   color: #ffffff;
   border: none;
   border-radius: 7px;
-  padding: 5px 10px;
-  font-size: 12px;
+  padding: 4px 10px;
+  font-size: 11.5px;
   font-weight: 700;
   cursor: pointer;
-}
-
-/* 상단 뷰 전환 탭 */
-.meeting-tabs {
-  display: flex;
-  gap: 6px;
-  padding: 10px 20px 0;
-  background: #ffffff;
-}
-
-.meeting-tab {
-  flex: 1;
-  padding: 9px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--border-color, #ececee);
-  background: var(--bg-color, #f7f7f8);
-  color: #64748b;
-  font-size: 13px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.meeting-tab.active {
-  background: var(--theme-primary, #1e40af);
-  border-color: var(--theme-primary, #1e40af);
-  color: #ffffff;
 }
 
 .meeting-body {
-  padding: 14px 20px 18px;
+  padding: 14px 18px 16px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 12px;
   flex: 1;
 }
 
@@ -234,14 +126,8 @@
 .meeting-section {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-}
-
-/* 제목 및 상태 바 */
-.meeting-meta-bar {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+  gap: 10px;
+  flex: 1;
 }
 
 .meeting-title-row {
@@ -252,10 +138,11 @@
 
 .meeting-title-input {
   flex: 1;
-  border: 1.5px solid var(--border-color, #ececee);
+  border: 1px solid var(--border-color, #ececee);
+  background: var(--bg-color, #f7f7f8);
   border-radius: 10px;
   padding: 9px 12px;
-  font-size: 14.5px;
+  font-size: 14px;
   font-weight: 700;
   color: var(--text-main, #191f28);
   outline: none;
@@ -263,119 +150,43 @@
 
 .meeting-title-input:focus {
   border-color: var(--theme-primary, #1e40af);
+  background: #ffffff;
 }
 
 .meeting-new-btn {
-  background: var(--bg-color, #f7f7f8);
+  background: transparent;
   border: 1px solid var(--border-color, #ececee);
-  color: #334155;
+  color: #64748b;
   border-radius: 10px;
-  padding: 9px 12px;
-  font-size: 12.5px;
+  padding: 9px 11px;
+  font-size: 12px;
   font-weight: 700;
   cursor: pointer;
   white-space: nowrap;
 }
 
-.meeting-new-btn:hover {
-  border-color: var(--theme-primary, #1e40af);
-  color: var(--theme-primary, #1e40af);
+.meeting-new-btn:hover:not(:disabled) {
+  color: var(--text-main, #191f28);
+  border-color: #cbd5e1;
 }
 
-.meeting-status-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-size: 12px;
-  color: #64748b;
-  padding: 0 2px;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.meeting-live-indicator {
-  font-weight: 700;
-  color: var(--theme-primary-dark, #343a40);
-}
-
-.meeting-live-indicator.recording {
-  color: #059669;
-}
-
-/* 안내 문구 */
-.meeting-Subtle-notice {
-  font-size: 11.5px;
-  line-height: 1.45;
-  color: #64748b;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-radius: 9px;
-  padding: 8px 11px;
-}
-
-/* 녹음 컨트롤 버튼 */
-.meeting-controls-row {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.meeting-ctrl-btn {
-  flex: 1;
-  min-width: 100px;
-  padding: 11px 14px;
-  border-radius: 10px;
-  font-size: 13.5px;
-  font-weight: 800;
-  cursor: pointer;
-  border: none;
-  transition: all 0.15s ease;
-}
-
-.meeting-ctrl-btn.start {
-  background: var(--theme-primary, #1e40af);
-  color: #ffffff;
-}
-
-.meeting-ctrl-btn.start:hover:not(:disabled) {
-  background: var(--theme-primary-dark, #16308a);
-}
-
-.meeting-ctrl-btn.pause {
-  background: #f1f5f9;
-  color: #334155;
-  border: 1px solid #cbd5e1;
-}
-
-.meeting-ctrl-btn.stop {
-  background: #fee2e2;
-  color: #b91c1c;
-  border: 1px solid #fecaca;
-}
-
-.meeting-ctrl-btn.discreet {
-  background: #ecfdf5;
-  color: #047857;
-  border: 1px solid #a7f3d0;
-}
-
-.meeting-ctrl-btn:disabled {
-  opacity: 0.45;
+.meeting-new-btn:disabled {
+  opacity: 0.4;
   cursor: not-allowed;
 }
 
-/* 전사 텍스트 영역 */
+/* 깔끔한 대화 메모장 */
 .meeting-transcript-area {
   width: 100%;
-  min-height: 230px;
-  max-height: 340px;
-  border: 1.5px solid var(--border-color, #ececee);
+  min-height: 300px;
+  max-height: 48vh;
+  border: 1px solid var(--border-color, #ececee);
   border-radius: 12px;
-  padding: 12px 14px;
-  font-size: 13.5px;
+  padding: 14px;
+  font-size: 14px;
   line-height: 1.65;
   color: var(--text-main, #191f28);
-  background: #fcfcfd;
+  background: #ffffff;
   font-family: inherit;
   resize: vertical;
   outline: none;
@@ -383,124 +194,87 @@
 
 .meeting-transcript-area:focus {
   border-color: var(--theme-primary, #1e40af);
-  background: #ffffff;
 }
 
-/* 복사 버튼 줄 */
-.meeting-copy-row {
+/* 하단 핵심 버튼 2개 */
+.meeting-bottom-bar {
   display: flex;
   gap: 8px;
+  margin-top: 2px;
 }
 
-.meeting-copy-btn {
-  flex: 1;
-  padding: 10px 12px;
-  border-radius: 10px;
-  font-size: 12.5px;
-  font-weight: 800;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.meeting-copy-btn.raw {
-  background: #f8fafc;
-  border: 1px solid #cbd5e1;
-  color: #334155;
-}
-
-.meeting-copy-btn.raw:hover {
-  background: #f1f5f9;
-}
-
-.meeting-copy-btn.ai-prompt {
-  background: var(--theme-light-bg, #e8edfb);
-  border: 1px solid var(--theme-primary, #1e40af);
-  color: var(--theme-primary-dark, #16308a);
-}
-
-.meeting-copy-btn.ai-prompt:hover {
-  filter: brightness(0.96);
-}
-
-/* 회의 중/후 바로 할 일 등록 바 */
-.meeting-todo-box {
-  background: var(--bg-color, #f7f7f8);
-  border: 1px solid var(--border-color, #ececee);
+.meeting-main-record-btn {
+  flex: 2;
+  padding: 13px 16px;
   border-radius: 12px;
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.meeting-todo-label {
-  font-size: 11.5px;
-  font-weight: 700;
-  color: #475569;
-}
-
-.meeting-todo-row {
-  display: flex;
-  gap: 6px;
-}
-
-.meeting-todo-input {
-  flex: 1;
-  min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  font-size: 13px;
-  background: #ffffff;
-  outline: none;
-}
-
-.meeting-todo-date {
-  width: 124px;
-  padding: 8px 8px;
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  font-size: 12px;
-  background: #ffffff;
-  outline: none;
-}
-
-.meeting-todo-add-btn {
+  border: none;
   background: var(--theme-primary, #1e40af);
   color: #ffffff;
-  border: none;
-  border-radius: 8px;
-  padding: 0 12px;
-  font-size: 12.5px;
-  font-weight: 700;
+  font-size: 14.5px;
+  font-weight: 800;
   cursor: pointer;
-  white-space: nowrap;
+  transition: background 0.15s ease;
 }
 
-/* 과거 기록 목록 및 검색 */
-.meeting-search-row {
-  display: flex;
-  gap: 6px;
+.meeting-main-record-btn:hover {
+  background: var(--theme-primary-dark, #16308a);
 }
 
-.meeting-search-input {
+.meeting-main-record-btn.is-recording {
+  background: #dc2626;
+  color: #ffffff;
+}
+
+.meeting-main-record-btn.is-recording:hover {
+  background: #b91c1c;
+}
+
+.meeting-copy-simple-btn {
   flex: 1;
-  padding: 9px 12px;
-  border: 1.5px solid var(--border-color, #ececee);
+  padding: 13px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-color, #ececee);
+  background: var(--bg-color, #f7f7f8);
+  color: var(--text-main, #191f28);
+  font-size: 14px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.meeting-copy-simple-btn:hover {
+  background: #eef2f6;
+}
+
+.meeting-subtle-status {
+  min-height: 16px;
+  font-size: 11.5px;
+  color: #94a3b8;
+  text-align: center;
+  font-weight: 600;
+}
+
+/* 지난 기록 목록 */
+.meeting-search-input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color, #ececee);
+  background: var(--bg-color, #f7f7f8);
   border-radius: 10px;
-  font-size: 13px;
+  font-size: 13.5px;
   outline: none;
 }
 
 .meeting-search-input:focus {
   border-color: var(--theme-primary, #1e40af);
+  background: #ffffff;
 }
 
 .meeting-history-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 400px;
+  max-height: 55vh;
   overflow-y: auto;
 }
 
@@ -511,9 +285,8 @@
   padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   cursor: pointer;
-  transition: border-color 0.15s ease;
 }
 
 .meeting-history-card:hover {
@@ -535,55 +308,37 @@
 
 .meeting-history-meta {
   font-size: 11.5px;
-  color: #64748b;
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  color: #94a3b8;
 }
 
 .meeting-history-preview {
   font-size: 12.5px;
-  color: #475569;
+  color: #64748b;
   line-height: 1.45;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  margin-top: 2px;
 }
 
 .meeting-history-del-btn {
   background: none;
-  border: 1px solid #fecaca;
-  color: #dc2626;
-  border-radius: 6px;
-  padding: 3px 8px;
-  font-size: 11px;
+  border: none;
+  color: #94a3b8;
+  font-size: 12px;
   font-weight: 700;
   cursor: pointer;
+  padding: 2px 6px;
+}
+
+.meeting-history-del-btn:hover {
+  color: #dc2626;
 }
 
 .meeting-empty-msg {
   text-align: center;
-  padding: 40px 16px;
+  padding: 48px 16px;
   color: #94a3b8;
   font-size: 13px;
-  font-weight: 600;
-}
-
-@media (max-width: 480px) {
-  .meeting-modal-overlay {
-    padding: 10px;
-  }
-  .meeting-copy-row {
-    flex-direction: column;
-  }
-  .meeting-todo-row {
-    flex-wrap: wrap;
-  }
-  .meeting-todo-date {
-    flex: 1;
-  }
-  .meeting-todo-add-btn {
-    padding: 9px 14px;
-  }
 }
