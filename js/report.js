@@ -9,6 +9,9 @@
   let reportSaveTimer = null;
   let reportIndicatorTimer = null;
   let savedSelectionRange = null;
+  let lastNonCollapsedRange = null;
+  let isInteractingWithToolbar = false;
+  let toolbarInteractResetTimer = null;
   let activeTableCell = null;
   let selectedTableCells = [];
   let justFinishedMultiCellDrag = false;
@@ -118,7 +121,15 @@
     }
   }
 
-  // === 선택 영역(Selection) 보존 및 복원 ===
+  function markToolbarInteraction() {
+    isInteractingWithToolbar = true;
+    if (toolbarInteractResetTimer) clearTimeout(toolbarInteractResetTimer);
+    toolbarInteractResetTimer = setTimeout(() => {
+      isInteractingWithToolbar = false;
+    }, 650);
+  }
+
+  // === 선택 영역(Selection) 보존 및 복원 (모바일 선택 핸들 완벽 대응) ===
   function saveEditorSelection() {
     const editor = document.getElementById('reportEditorContent');
     if (!editor) return;
@@ -127,18 +138,47 @@
       const range = sel.getRangeAt(0);
       if (editor.contains(range.commonAncestorContainer)) {
         savedSelectionRange = range.cloneRange();
+        if (!range.collapsed) {
+          lastNonCollapsedRange = range.cloneRange();
+        }
       }
     }
   }
 
-  function restoreEditorSelection() {
+  function restoreEditorSelection(preferNonCollapsed = false) {
     const editor = document.getElementById('reportEditorContent');
     if (!editor) return;
-    editor.focus();
-    if (savedSelectionRange) {
-      const sel = window.getSelection();
-      sel.removeAllRanges();
-      sel.addRange(savedSelectionRange);
+
+    const sel = window.getSelection();
+    // 이미 에디터 내부에 드래그된 선택 영역이 살아있다면 포커스만 보장하고 그대로 유지
+    if (sel && sel.rangeCount > 0) {
+      const liveRange = sel.getRangeAt(0);
+      if (editor.contains(liveRange.commonAncestorContainer) && !liveRange.collapsed) {
+        if (document.activeElement !== editor) {
+          editor.focus({ preventScroll: true });
+          sel.removeAllRanges();
+          sel.addRange(liveRange);
+        }
+        return;
+      }
+    }
+
+    let targetRange = savedSelectionRange;
+    if (
+      preferNonCollapsed &&
+      (!targetRange || targetRange.collapsed) &&
+      lastNonCollapsedRange &&
+      editor.contains(lastNonCollapsedRange.commonAncestorContainer)
+    ) {
+      targetRange = lastNonCollapsedRange;
+    }
+
+    editor.focus({ preventScroll: true });
+    if (targetRange && editor.contains(targetRange.commonAncestorContainer) && sel) {
+      try {
+        sel.removeAllRanges();
+        sel.addRange(targetRange);
+      } catch (_) {}
     }
   }
 
@@ -381,6 +421,8 @@
     if (!docItem) return;
     activeDocType = DOC_MODE_CONFIG[docType] ? docType : 'report';
     selectedReport = docItem;
+    savedSelectionRange = null;
+    lastNonCollapsedRange = null;
     const cfg = getActiveModeConfig();
     const docId = getDocId(docItem);
 
@@ -715,29 +757,76 @@
     });
   }
 
+  function applyManualInlineFallback(command, range, sel) {
+    const tagMap = {
+      bold: 'strong',
+      italic: 'em',
+      underline: 'u',
+      strikeThrough: 's'
+    };
+    const tagName = tagMap[command];
+    if (!tagName || !range || range.collapsed) return false;
+
+    const wrapper = document.createElement(tagName);
+    try {
+      wrapper.appendChild(range.extractContents());
+      range.insertNode(wrapper);
+      const nextRange = document.createRange();
+      nextRange.selectNodeContents(wrapper);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   function execFormat(command, value = null) {
-    restoreEditorSelection();
-    document.execCommand(command, false, value);
+    const inlineCommands = ['bold', 'italic', 'underline', 'strikeThrough', 'foreColor', 'hiliteColor'];
+    const preferSelection = inlineCommands.includes(command);
+    restoreEditorSelection(preferSelection);
+
+    const editor = document.getElementById('reportEditorContent');
+    const sel = window.getSelection();
+    const hasRangeBefore = Boolean(sel && sel.rangeCount > 0 && !sel.getRangeAt(0).collapsed);
+    const beforeHtml = editor ? editor.innerHTML : '';
+
+    let ok = false;
+    try {
+      ok = document.execCommand(command, false, value);
+    } catch (_) {
+      ok = false;
+    }
+
+    // 모바일 IME 조합 상태 등에서 execCommand가 무시된 경우 직접 태그 래핑 폴백 수행
+    if (hasRangeBefore && editor && (!ok || editor.innerHTML === beforeHtml) && sel && sel.rangeCount > 0) {
+      applyManualInlineFallback(command, sel.getRangeAt(0), sel);
+    }
+
+    // 인라인 서식 적용 후에도 선택 영역을 그대로 유지하여 연속 서식(B -> I -> 글자색) 가능하도록 보존
     saveEditorSelection();
+    isInteractingWithToolbar = false;
     updateToolbarActiveState();
     scheduleAutoSave();
   }
 
   function applyHeadingFormat(tag) {
-    restoreEditorSelection();
+    restoreEditorSelection(false);
     document.execCommand('formatBlock', false, tag);
     saveEditorSelection();
+    isInteractingWithToolbar = false;
     updateToolbarActiveState();
     scheduleAutoSave();
   }
 
   function applyFontSize(pxSize) {
     if (!pxSize) return;
-    restoreEditorSelection();
+    restoreEditorSelection(true);
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0) return;
 
     if (sel.isCollapsed) {
+      isInteractingWithToolbar = false;
       return;
     }
 
@@ -753,6 +842,7 @@
       });
     }
     saveEditorSelection();
+    isInteractingWithToolbar = false;
     scheduleAutoSave();
   }
 
@@ -2256,9 +2346,41 @@
       };
     });
 
+    // 툴바 전체 터치/포인터 시작 시 모바일 선택 영역이 blur로 날아가지 않도록 보호
+    const toolbarWrapper = document.querySelector('.report-toolbar-wrapper');
+    if (toolbarWrapper) {
+      toolbarWrapper.addEventListener('touchstart', () => {
+        saveEditorSelection();
+        markToolbarInteraction();
+      }, { passive: true });
+      toolbarWrapper.addEventListener('mousedown', () => {
+        saveEditorSelection();
+        markToolbarInteraction();
+      });
+    }
+
+    // 모바일/데스크톱 공통: 버튼 터치·클릭 시 에디터 포커스와 드래그 선택을 잃지 않도록 바인딩하는 헬퍼
+    function bindNoBlurButton(btn) {
+      if (!btn) return;
+      btn.addEventListener('pointerdown', (e) => {
+        saveEditorSelection();
+        markToolbarInteraction();
+        e.preventDefault();
+      });
+      btn.onmousedown = (e) => {
+        saveEditorSelection();
+        markToolbarInteraction();
+        e.preventDefault();
+      };
+    }
+
     // 툴바 명령 바인딩
     const headingSelect = document.getElementById('reportHeadingSelect');
     if (headingSelect) {
+      headingSelect.addEventListener('touchstart', () => {
+        saveEditorSelection();
+        markToolbarInteraction();
+      }, { passive: true });
       headingSelect.onchange = function () {
         applyHeadingFormat(this.value);
         this.value = 'P';
@@ -2267,6 +2389,10 @@
 
     const fontSizeSelect = document.getElementById('reportFontSizeSelect');
     if (fontSizeSelect) {
+      fontSizeSelect.addEventListener('touchstart', () => {
+        saveEditorSelection();
+        markToolbarInteraction();
+      }, { passive: true });
       fontSizeSelect.onchange = function () {
         applyFontSize(this.value);
         this.value = '';
@@ -2274,10 +2400,7 @@
     }
 
     document.querySelectorAll('[data-report-cmd]').forEach(btn => {
-      btn.onmousedown = (e) => {
-        // 버튼 클릭 시 에디터 포커스 및 선택 영역 잃지 않도록 방지
-        e.preventDefault();
-      };
+      bindNoBlurButton(btn);
       btn.onclick = function () {
         const cmd = this.dataset.reportCmd;
         const val = this.dataset.reportVal || null;
@@ -2289,7 +2412,7 @@
     const btnTextColor = document.getElementById('btnReportTextColor');
     const popTextColor = document.getElementById('popoverTextColor');
     if (btnTextColor && popTextColor) {
-      btnTextColor.onmousedown = (e) => e.preventDefault();
+      bindNoBlurButton(btnTextColor);
       btnTextColor.onclick = (e) => {
         e.stopPropagation();
         saveEditorSelection();
@@ -2302,7 +2425,7 @@
     const btnHighlight = document.getElementById('btnReportHighlight');
     const popHighlight = document.getElementById('popoverHighlight');
     if (btnHighlight && popHighlight) {
-      btnHighlight.onmousedown = (e) => e.preventDefault();
+      bindNoBlurButton(btnHighlight);
       btnHighlight.onclick = (e) => {
         e.stopPropagation();
         saveEditorSelection();
@@ -2315,7 +2438,7 @@
     const btnTable = document.getElementById('btnReportTable');
     const popTable = document.getElementById('popoverTable');
     if (btnTable && popTable) {
-      btnTable.onmousedown = (e) => e.preventDefault();
+      bindNoBlurButton(btnTable);
       btnTable.onclick = (e) => {
         e.stopPropagation();
         saveEditorSelection();
@@ -2327,7 +2450,7 @@
 
     // 색상 스와치 클릭
     document.querySelectorAll('[data-fore-color]').forEach(swatch => {
-      swatch.onmousedown = (e) => e.preventDefault();
+      bindNoBlurButton(swatch);
       swatch.onclick = function () {
         execFormat('foreColor', this.dataset.foreColor);
         hideAllPopovers();
@@ -2335,7 +2458,7 @@
     });
 
     document.querySelectorAll('[data-hilite-color]').forEach(swatch => {
-      swatch.onmousedown = (e) => e.preventDefault();
+      bindNoBlurButton(swatch);
       swatch.onclick = function () {
         execFormat('hiliteColor', this.dataset.hiliteColor);
         hideAllPopovers();
@@ -2697,7 +2820,40 @@
         updateToolbarActiveState();
       });
 
+      // 모바일 OS 텍스트 선택 핸들 드래그 시에는 mouseup/keyup이 발생하지 않고 selectionchange만 발생함
+      document.addEventListener('selectionchange', () => {
+        const overlay = document.getElementById('reportEditorModalOverlay');
+        if (!overlay || !overlay.classList.contains('show')) return;
+        if (isInteractingWithToolbar) return;
+
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount > 0) {
+          const range = sel.getRangeAt(0);
+          if (editor.contains(range.commonAncestorContainer)) {
+            // 에디터 외부를 터치해 막 포커스가 빠지는 찰나에 선택 영역이 빈 커서로 덮어씌워지는 현상 방지
+            if (range.collapsed && document.activeElement !== editor) {
+              return;
+            }
+            savedSelectionRange = range.cloneRange();
+            if (!range.collapsed) {
+              lastNonCollapsedRange = range.cloneRange();
+            }
+            updateToolbarActiveState();
+          }
+        }
+      });
+
+      editor.addEventListener('touchend', () => {
+        setTimeout(() => {
+          if (!isInteractingWithToolbar) {
+            saveEditorSelection();
+            updateToolbarActiveState();
+          }
+        }, 30);
+      }, { passive: true });
+
       editor.addEventListener('blur', () => {
+        if (isInteractingWithToolbar) return;
         saveReportContentRealtime();
       });
 

@@ -273,6 +273,8 @@
   border: 1px solid #e2e8f0;
   border-radius: 10px;
   padding: 6px 8px;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .toolbar-group {
   display: inline-flex;
@@ -319,6 +321,9 @@
   transition: all 0.15s ease;
   position: relative;
   white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
 }
 .toolbar-btn:hover {
   background: white;
@@ -570,6 +575,7 @@
   line-height: 1.75;
   color: #191f28;
   word-break: break-word;
+  font-synthesis: weight style;
 }
 .report-editor-content:empty::before {
   content: attr(data-placeholder);
