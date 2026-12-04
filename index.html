@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="./css/vocab.css?v=1.2">
   <link rel="stylesheet" href="./css/english.css?v=1.0">
   <link rel="stylesheet" href="./css/ai_lexicon.css?v=1.3">
-  <link rel="stylesheet" href="./css/report.css?v=1.6">
+  <link rel="stylesheet" href="./css/report.css?v=1.7">
   <link rel="stylesheet" href="./css/meeting.css?v=2.5">
   <link rel="manifest" href="./manifest.json">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -620,6 +620,10 @@
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
               <span>이미지</span>
             </button>
+            <button type="button" class="toolbar-btn" id="btnReportHandwriting" title="손필기 그림 그려서 첨부">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
+              <span>손필기</span>
+            </button>
             <input type="file" id="reportImageFileInput" accept="image/*" style="display: none;">
           </div>
         </div>
@@ -702,6 +706,7 @@
           <button type="button" class="context-btn" data-img-action="w-50">50%</button>
           <button type="button" class="context-btn" data-img-action="w-75">75%</button>
           <button type="button" class="context-btn" data-img-action="w-100">100% (문서 폭 맞춤)</button>
+          <button type="button" class="context-btn accent" data-img-action="edit-sketch">필기 덧그리기</button>
           <button type="button" class="context-btn danger" data-img-action="del-img">이미지 삭제</button>
         </div>
       </div>
@@ -735,6 +740,69 @@
           </button>
           <button type="button" class="book-notes-close-btn" id="reportEditorConfirmBtn">완료</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 콘텐츠 에디터 전용 손필기 · 스케치 그림 첨부 모달 -->
+  <div class="report-sketch-overlay hidden" id="reportSketchModalOverlay">
+    <div class="report-sketch-modal">
+      <div class="report-sketch-header">
+        <div class="report-sketch-top-row">
+          <span class="report-sketch-title" id="reportSketchModalTitle">손필기 그림 첨부</span>
+          <div class="report-sketch-top-actions">
+            <button type="button" class="report-sketch-cancel-btn" id="btnReportSketchCancel">취소</button>
+            <button type="button" class="report-sketch-insert-btn" id="btnReportSketchInsert">본문에 첨부</button>
+          </div>
+        </div>
+        <div class="report-sketch-toolbar">
+          <div class="report-sketch-tool-group">
+            <button type="button" class="sketch-tool-btn active" data-sketch-tool="pen" title="펜">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
+            </button>
+            <button type="button" class="sketch-tool-btn" data-sketch-tool="highlighter" title="형광펜">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m9 11-6 6v3h9l3-3"></path><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"></path></svg>
+            </button>
+            <button type="button" class="sketch-tool-btn" data-sketch-tool="eraser" title="지우개">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"></path><path d="M22 21H7"></path><path d="m5 11 9 9"></path></svg>
+            </button>
+          </div>
+
+          <span class="sketch-sep"></span>
+
+          <div class="report-sketch-tool-group" title="펜 굵기">
+            <button type="button" class="sketch-size-btn" data-sketch-size="2.2" title="얇게"><span style="width:4px;height:4px;"></span></button>
+            <button type="button" class="sketch-size-btn active" data-sketch-size="3.6" title="보통"><span style="width:7px;height:7px;"></span></button>
+            <button type="button" class="sketch-size-btn" data-sketch-size="6.2" title="굵게"><span style="width:10px;height:10px;"></span></button>
+          </div>
+
+          <span class="sketch-sep"></span>
+
+          <div class="report-sketch-tool-group">
+            <button type="button" class="sketch-color-chip active" data-sketch-color="#1e293b" style="background:#1e293b;" title="검정"></button>
+            <button type="button" class="sketch-color-chip" data-sketch-color="#1d4ed8" style="background:#1d4ed8;" title="파랑"></button>
+            <button type="button" class="sketch-color-chip" data-sketch-color="#dc2626" style="background:#dc2626;" title="빨강"></button>
+            <button type="button" class="sketch-color-chip" data-sketch-color="#15803d" style="background:#15803d;" title="초록"></button>
+            <input type="color" id="reportSketchColorPicker" class="sketch-color-picker" value="#1e293b" title="색상 직접 선택">
+          </div>
+
+          <span class="sketch-sep"></span>
+
+          <div class="report-sketch-tool-group">
+            <button type="button" class="sketch-mode-btn" id="btnReportSketchTouchMode" title="손가락 필기 허용 또는 S펜 전용 전환">손터치 ON</button>
+            <button type="button" class="sketch-tool-btn" id="btnReportSketchUndo" title="실행 취소 (두 손가락 탭)">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"></path><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"></path></svg>
+            </button>
+            <button type="button" class="sketch-tool-btn" id="btnReportSketchClear" title="전체 지우기">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="report-sketch-canvas-wrapper" id="reportSketchCanvasWrapper">
+        <canvas id="reportSketchCanvas"></canvas>
+        <div class="report-sketch-toast" id="reportSketchToast"></div>
       </div>
     </div>
   </div>
@@ -1804,7 +1872,7 @@
   <script src="./js/ai_lexicon_v2.js?v=3.8"></script>
   <script src="./js/app.js?v=7.6"></script>
   <script src="./js/meeting.js?v=2.7"></script>
-  <script src="./js/report.js?v=1.7"></script>
+  <script src="./js/report.js?v=1.8"></script>
   <script src="./js/tetris.js?v=2.1"></script>
   <script src="./js/nap.js?v=1.2"></script>
   <script src="./js/math.js"></script>

@@ -1960,6 +1960,9 @@
       activeImageElement.style.width = '75%';
     } else if (action === 'w-100') {
       activeImageElement.style.width = '100%';
+    } else if (action === 'edit-sketch') {
+      openReportSketchModal(activeImageElement);
+      return;
     } else if (action === 'del-img') {
       const fig = activeImageElement.closest('.report-image-figure');
       if (fig) {
@@ -1970,6 +1973,574 @@
       hideContextBars();
     }
     scheduleAutoSave();
+  }
+
+  // === 콘텐츠 에디터 전용 손필기 · 스케치 드로잉 패드 ===
+  const SKETCH_CANVAS_HEIGHT = 1600;
+  const SKETCH_HIGHLIGHTER_COLOR = 'rgba(250, 204, 21, 0.45)';
+  let sketchStrokes = [];
+  let sketchCurrentStroke = null;
+  let sketchIsDrawing = false;
+  let sketchTool = 'pen';
+  let sketchColor = '#1e293b';
+  let sketchSize = 3.6;
+  let sketchAllowFingerTouch = true;
+  let sketchEventsBound = false;
+  let sketchSavedInsertRange = null;
+  let editingSketchImg = null;
+  let sketchBgImage = null;
+  let sketchLogicalW = 720;
+  let sketchBgDrawH = 0;
+
+  let sketchTwoFingerActive = false;
+  let sketchTwoFingerDragged = false;
+  let sketchTwoFingerStartTime = 0;
+  let sketchTwoFingerStartY = 0;
+
+  function showSketchToast(msg) {
+    const el = document.getElementById('reportSketchToast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(el._timer);
+    el._timer = setTimeout(() => {
+      el.classList.remove('show');
+    }, 1300);
+  }
+
+  function syncSketchTouchModeUI() {
+    const btn = document.getElementById('btnReportSketchTouchMode');
+    if (!btn) return;
+    if (sketchAllowFingerTouch) {
+      btn.textContent = '손터치 ON';
+      btn.classList.remove('spen-only');
+    } else {
+      btn.textContent = 'S펜 전용';
+      btn.classList.add('spen-only');
+    }
+  }
+
+  function isSketchSpenEraser(e) {
+    if (!e) return false;
+    if (e.pointerType === 'eraser') return true;
+    if (e.pointerType === 'pen') {
+      const b = e.buttons !== undefined ? e.buttons : 0;
+      const btn = e.button !== undefined ? e.button : -1;
+      const which = e.which !== undefined ? e.which : 0;
+      if ((b & 2) !== 0 || (b & 32) !== 0 || b === 2 || b === 3 || b === 32 || b === 33) return true;
+      if (btn === 2 || btn === 5 || which === 3) return true;
+    }
+    return false;
+  }
+
+  function canDrawWithPointer(e) {
+    if (!e) return false;
+    if (e.pointerType === 'pen' || e.pointerType === 'eraser') {
+      if (sketchAllowFingerTouch) {
+        sketchAllowFingerTouch = false;
+        syncSketchTouchModeUI();
+        showSketchToast('S펜 감지: 손바닥 터치 차단이 켜졌습니다');
+      }
+      return true;
+    }
+    if (e.pointerType === 'mouse') {
+      return e.button === undefined || e.button === 0;
+    }
+    if (e.pointerType === 'touch') {
+      return sketchAllowFingerTouch;
+    }
+    return sketchAllowFingerTouch;
+  }
+
+  function getSketchCanvasPos(canvasEl, e) {
+    const rect = canvasEl.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const scaleX = (canvasEl.width / dpr) / (rect.width || 1);
+    const scaleY = (canvasEl.height / dpr) / (rect.height || 1);
+    return {
+      x: (e.clientX - rect.left) * scaleX,
+      y: (e.clientY - rect.top) * scaleY,
+      p: e.pressure !== undefined && e.pressure > 0 ? e.pressure : 0.5
+    };
+  }
+
+  function drawSketchPoint(ctx, pt, stroke) {
+    ctx.save();
+    ctx.fillStyle = stroke.color;
+    ctx.globalCompositeOperation = stroke.tool === 'highlighter' ? 'multiply' : 'source-over';
+    const r = (stroke.size * (0.65 + pt.p * 0.85)) / 2;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawSketchSegment(ctx, stroke, idxA, idxB) {
+    if (idxA < 0 || idxB >= stroke.points.length) return;
+    const p1 = stroke.points[idxA];
+    const p2 = stroke.points[idxB];
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = stroke.color;
+    ctx.globalCompositeOperation = stroke.tool === 'highlighter' ? 'multiply' : 'source-over';
+    const pAvg = (p1.p + p2.p) / 2;
+    ctx.lineWidth = stroke.size * (0.65 + pAvg * 0.85);
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p2.x, p2.y);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawSketchSmoothTail(ctx, stroke) {
+    const pts = stroke.points;
+    const len = pts.length;
+    if (len < 3) return;
+    const p0 = pts[len - 3];
+    const p1 = pts[len - 2];
+    const p2 = pts[len - 1];
+    const mid1 = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
+    const mid2 = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = stroke.color;
+    ctx.globalCompositeOperation = stroke.tool === 'highlighter' ? 'multiply' : 'source-over';
+    const pAvg = (p0.p + p1.p + p2.p) / 3;
+    ctx.lineWidth = stroke.size * (0.65 + pAvg * 0.85);
+    ctx.beginPath();
+    ctx.moveTo(mid1.x, mid1.y);
+    ctx.quadraticCurveTo(p1.x, p1.y, mid2.x, mid2.y);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function renderStrokeListToContext(ctx, strokeList) {
+    strokeList.forEach(stroke => {
+      const pts = stroke.points;
+      if (!pts || pts.length === 0) return;
+      if (pts.length === 1) {
+        drawSketchPoint(ctx, pts[0], stroke);
+        return;
+      }
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = stroke.color;
+      ctx.globalCompositeOperation = stroke.tool === 'highlighter' ? 'multiply' : 'source-over';
+
+      if (pts.length === 2) {
+        const pAvg = (pts[0].p + pts[1].p) / 2;
+        ctx.lineWidth = stroke.size * (0.65 + pAvg * 0.85);
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        ctx.lineTo(pts[1].x, pts[1].y);
+        ctx.stroke();
+      } else {
+        for (let i = 0; i < pts.length - 2; i++) {
+          const p0 = pts[i];
+          const p1 = pts[i + 1];
+          const p2 = pts[i + 2];
+          const mid1 = i === 0 ? p0 : { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
+          const mid2 = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+          const pAvg = (p0.p + p1.p + p2.p) / 3;
+          ctx.lineWidth = stroke.size * (0.65 + pAvg * 0.85);
+          ctx.beginPath();
+          ctx.moveTo(mid1.x, mid1.y);
+          ctx.quadraticCurveTo(p1.x, p1.y, mid2.x, mid2.y);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    });
+  }
+
+  function sketchDistToSegment(p, v, w) {
+    const l2 = (v.x - w.x) * (v.x - w.x) + (v.y - w.y) * (v.y - w.y);
+    if (l2 === 0) return Math.hypot(p.x - v.x, p.y - v.y);
+    let t = ((p.x - v.x) * (w.x - v.x) + (p.y - v.y) * (w.y - v.y)) / l2;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(p.x - (v.x + t * (w.x - v.x)), p.y - (v.y + t * (w.y - v.y)));
+  }
+
+  function eraseSketchStrokeAt(point) {
+    const threshold = 24;
+    const beforeLen = sketchStrokes.length;
+    sketchStrokes = sketchStrokes.filter(s => {
+      const pts = s.points;
+      if (!pts || pts.length === 0) return false;
+      if (pts.length === 1) {
+        return Math.hypot(pts[0].x - point.x, pts[0].y - point.y) >= threshold;
+      }
+      for (let i = 0; i < pts.length - 1; i++) {
+        if (sketchDistToSegment(point, pts[i], pts[i + 1]) < threshold) {
+          return false;
+        }
+      }
+      return true;
+    });
+    if (sketchStrokes.length !== beforeLen) {
+      redrawSketchCanvas();
+    }
+  }
+
+  function redrawSketchCanvas() {
+    const canvasEl = document.getElementById('reportSketchCanvas');
+    if (!canvasEl) return;
+    const ctx = canvasEl.getContext('2d');
+    if (!ctx) return;
+    const dpr = window.devicePixelRatio || 1;
+    ctx.clearRect(0, 0, canvasEl.width / dpr, canvasEl.height / dpr);
+
+    if (sketchBgImage && sketchLogicalW > 0 && sketchBgDrawH > 0) {
+      ctx.drawImage(sketchBgImage, 0, 0, sketchLogicalW, sketchBgDrawH);
+    }
+
+    renderStrokeListToContext(ctx, sketchStrokes);
+  }
+
+  function setupSketchCanvasSize() {
+    const canvasEl = document.getElementById('reportSketchCanvas');
+    const wrapperEl = document.getElementById('reportSketchCanvasWrapper');
+    if (!canvasEl || !wrapperEl) return;
+    const rect = wrapperEl.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.max(300, Math.round(rect.width));
+    sketchLogicalW = w;
+    if (sketchBgImage && sketchBgImage.naturalWidth > 0) {
+      sketchBgDrawH = Math.round((sketchBgImage.naturalHeight * w) / sketchBgImage.naturalWidth);
+    } else {
+      sketchBgDrawH = 0;
+    }
+    const canvasH = Math.max(SKETCH_CANVAS_HEIGHT, sketchBgDrawH + 300);
+    canvasEl.style.height = `${canvasH}px`;
+    canvasEl.width = Math.round(w * dpr);
+    canvasEl.height = Math.round(canvasH * dpr);
+    const ctx = canvasEl.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.scale(dpr, dpr);
+    redrawSketchCanvas();
+  }
+
+  function bindReportSketchEventsOnce() {
+    if (sketchEventsBound) return;
+    const overlay = document.getElementById('reportSketchModalOverlay');
+    const canvasEl = document.getElementById('reportSketchCanvas');
+    const wrapperEl = document.getElementById('reportSketchCanvasWrapper');
+    if (!overlay || !canvasEl || !wrapperEl) return;
+    sketchEventsBound = true;
+
+    ['touchstart', 'touchmove', 'touchend'].forEach(evtName => {
+      overlay.addEventListener(evtName, (e) => e.stopPropagation(), { passive: false });
+    });
+
+    canvasEl.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    wrapperEl.addEventListener('touchstart', (e) => {
+      if (e.touches.length >= 2) {
+        sketchTwoFingerActive = true;
+        sketchTwoFingerDragged = false;
+        sketchIsDrawing = false;
+        sketchCurrentStroke = null;
+        redrawSketchCanvas();
+        sketchTwoFingerStartTime = Date.now();
+        sketchTwoFingerStartY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+        e.preventDefault();
+      }
+    }, { passive: false });
+
+    wrapperEl.addEventListener('touchmove', (e) => {
+      if (sketchTwoFingerActive && e.touches.length === 2) {
+        e.preventDefault();
+        const curY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+        const dy = curY - sketchTwoFingerStartY;
+        if (Math.abs(dy) > 4) {
+          sketchTwoFingerDragged = true;
+          wrapperEl.scrollTop -= dy;
+          sketchTwoFingerStartY = curY;
+        }
+      }
+    }, { passive: false });
+
+    wrapperEl.addEventListener('touchend', (e) => {
+      if (sketchTwoFingerActive) {
+        const dur = Date.now() - sketchTwoFingerStartTime;
+        if (!sketchTwoFingerDragged && dur < 380 && sketchStrokes.length > 0) {
+          sketchStrokes.pop();
+          redrawSketchCanvas();
+          showSketchToast('실행 취소');
+        }
+        if (e.touches.length < 2) {
+          sketchTwoFingerActive = false;
+          sketchTwoFingerDragged = false;
+        }
+      }
+    }, { passive: false });
+
+    canvasEl.addEventListener('pointerdown', (e) => {
+      if (sketchTwoFingerActive || !canDrawWithPointer(e)) return;
+      sketchIsDrawing = true;
+      const pt = getSketchCanvasPos(canvasEl, e);
+      const useEraser = isSketchSpenEraser(e) || sketchTool === 'eraser';
+      sketchCurrentStroke = {
+        tool: useEraser ? 'eraser' : sketchTool,
+        color: sketchTool === 'highlighter' ? SKETCH_HIGHLIGHTER_COLOR : sketchColor,
+        size: sketchTool === 'highlighter' ? 14 : (useEraser ? 24 : sketchSize),
+        points: [pt]
+      };
+      const ctx = canvasEl.getContext('2d');
+      if (useEraser) {
+        eraseSketchStrokeAt(pt);
+      } else if (ctx) {
+        drawSketchPoint(ctx, pt, sketchCurrentStroke);
+      }
+    });
+
+    canvasEl.addEventListener('pointermove', (e) => {
+      if (!sketchIsDrawing || !sketchCurrentStroke || sketchTwoFingerActive || !canDrawWithPointer(e)) return;
+      const events = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [e];
+      const useEraser = isSketchSpenEraser(e) || sketchTool === 'eraser';
+      if (useEraser && sketchCurrentStroke.tool !== 'eraser') {
+        sketchCurrentStroke.tool = 'eraser';
+        sketchCurrentStroke.points = [];
+      }
+      const ctx = canvasEl.getContext('2d');
+      for (let i = 0; i < events.length; i++) {
+        const pt = getSketchCanvasPos(canvasEl, events[i]);
+        const prev = sketchCurrentStroke.points[sketchCurrentStroke.points.length - 1];
+        if (useEraser) {
+          eraseSketchStrokeAt(pt);
+        } else if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 0.5) {
+          sketchCurrentStroke.points.push(pt);
+          if (ctx) {
+            if (sketchCurrentStroke.points.length >= 3) {
+              drawSketchSmoothTail(ctx, sketchCurrentStroke);
+            } else {
+              drawSketchSegment(ctx, sketchCurrentStroke, sketchCurrentStroke.points.length - 2, sketchCurrentStroke.points.length - 1);
+            }
+          }
+        }
+      }
+    });
+
+    const finishPointerStroke = () => {
+      if (!sketchIsDrawing) return;
+      sketchIsDrawing = false;
+      if (sketchCurrentStroke && sketchCurrentStroke.points.length > 0 && sketchCurrentStroke.tool !== 'eraser') {
+        sketchStrokes.push(sketchCurrentStroke);
+      }
+      sketchCurrentStroke = null;
+      redrawSketchCanvas();
+    };
+
+    canvasEl.addEventListener('pointerup', finishPointerStroke);
+    canvasEl.addEventListener('pointercancel', finishPointerStroke);
+    canvasEl.addEventListener('pointerleave', finishPointerStroke);
+
+    document.querySelectorAll('[data-sketch-tool]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        sketchTool = btn.getAttribute('data-sketch-tool') || 'pen';
+        document.querySelectorAll('[data-sketch-tool]').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+      });
+    });
+
+    document.querySelectorAll('[data-sketch-size]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        sketchSize = parseFloat(btn.getAttribute('data-sketch-size')) || 3.6;
+        document.querySelectorAll('[data-sketch-size]').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        if (sketchTool === 'eraser') {
+          sketchTool = 'pen';
+          document.querySelectorAll('[data-sketch-tool]').forEach(b => b.classList.toggle('active', b.getAttribute('data-sketch-tool') === 'pen'));
+        }
+      });
+    });
+
+    document.querySelectorAll('[data-sketch-color]').forEach(chip => {
+      chip.addEventListener('click', () => {
+        sketchColor = chip.getAttribute('data-sketch-color') || '#1e293b';
+        document.querySelectorAll('[data-sketch-color]').forEach(c => c.classList.remove('active'));
+        chip.classList.add('active');
+        const picker = document.getElementById('reportSketchColorPicker');
+        if (picker) picker.value = sketchColor;
+        if (sketchTool === 'eraser') {
+          sketchTool = 'pen';
+          document.querySelectorAll('[data-sketch-tool]').forEach(b => b.classList.toggle('active', b.getAttribute('data-sketch-tool') === 'pen'));
+        }
+      });
+    });
+
+    const colorPicker = document.getElementById('reportSketchColorPicker');
+    if (colorPicker) {
+      colorPicker.addEventListener('input', (e) => {
+        sketchColor = e.target.value;
+        document.querySelectorAll('[data-sketch-color]').forEach(c => c.classList.remove('active'));
+        if (sketchTool === 'eraser') {
+          sketchTool = 'pen';
+          document.querySelectorAll('[data-sketch-tool]').forEach(b => b.classList.toggle('active', b.getAttribute('data-sketch-tool') === 'pen'));
+        }
+      });
+    }
+
+    document.getElementById('btnReportSketchTouchMode')?.addEventListener('click', () => {
+      sketchAllowFingerTouch = !sketchAllowFingerTouch;
+      syncSketchTouchModeUI();
+      showSketchToast(sketchAllowFingerTouch ? '손가락 및 S펜 필기 모두 허용' : 'S펜 전용 (손바닥 터치 차단)');
+    });
+
+    document.getElementById('btnReportSketchUndo')?.addEventListener('click', () => {
+      if (sketchStrokes.length > 0) {
+        sketchStrokes.pop();
+        redrawSketchCanvas();
+      }
+    });
+
+    document.getElementById('btnReportSketchClear')?.addEventListener('click', () => {
+      if (sketchStrokes.length === 0) return;
+      if (confirm('작성 중인 필기 내용을 모두 지울까요?')) {
+        sketchStrokes = [];
+        redrawSketchCanvas();
+      }
+    });
+
+    document.getElementById('btnReportSketchCancel')?.addEventListener('click', closeReportSketchModal);
+    document.getElementById('btnReportSketchInsert')?.addEventListener('click', confirmInsertReportSketch);
+
+    window.addEventListener('resize', () => {
+      if (!overlay.classList.contains('hidden')) {
+        setupSketchCanvasSize();
+      }
+    });
+  }
+
+  function openReportSketchModal(existingImg = null) {
+    saveEditorSelection();
+    sketchSavedInsertRange = savedSelectionRange ? savedSelectionRange.cloneRange() : null;
+    editingSketchImg = existingImg || null;
+    sketchStrokes = [];
+    sketchCurrentStroke = null;
+    sketchIsDrawing = false;
+    sketchBgImage = null;
+
+    bindReportSketchEventsOnce();
+    syncSketchTouchModeUI();
+
+    const overlay = document.getElementById('reportSketchModalOverlay');
+    const titleEl = document.getElementById('reportSketchModalTitle');
+    const insertBtn = document.getElementById('btnReportSketchInsert');
+    const wrapperEl = document.getElementById('reportSketchCanvasWrapper');
+    if (!overlay) return;
+
+    if (titleEl) {
+      titleEl.textContent = editingSketchImg ? '필기 덧그리기' : '손필기 그림 첨부';
+    }
+    if (insertBtn) {
+      insertBtn.textContent = editingSketchImg ? '본문에 반영' : '본문에 첨부';
+    }
+
+    overlay.classList.remove('hidden');
+    if (wrapperEl) wrapperEl.scrollTop = 0;
+
+    if (editingSketchImg && editingSketchImg.src) {
+      const img = new Image();
+      img.onload = () => {
+        sketchBgImage = img;
+        requestAnimationFrame(setupSketchCanvasSize);
+      };
+      img.onerror = () => {
+        sketchBgImage = null;
+        requestAnimationFrame(setupSketchCanvasSize);
+      };
+      img.src = editingSketchImg.src;
+    } else {
+      requestAnimationFrame(setupSketchCanvasSize);
+    }
+  }
+
+  function closeReportSketchModal() {
+    const overlay = document.getElementById('reportSketchModalOverlay');
+    if (overlay) overlay.classList.add('hidden');
+    sketchIsDrawing = false;
+    sketchCurrentStroke = null;
+  }
+
+  function confirmInsertReportSketch() {
+    if (!sketchBgImage && sketchStrokes.length === 0) {
+      alert('먼저 그림이나 필기를 작성해 주세요.');
+      return;
+    }
+
+    let minY = Infinity;
+    let maxY = -Infinity;
+    sketchStrokes.forEach(s => {
+      const pad = (s.size || 4) + 4;
+      (s.points || []).forEach(pt => {
+        if (pt.y - pad < minY) minY = pt.y - pad;
+        if (pt.y + pad > maxY) maxY = pt.y + pad;
+      });
+    });
+
+    const logicalW = Math.max(300, sketchLogicalW || 720);
+    let cropTop = 0;
+    let cropBottom = 260;
+
+    if (sketchBgImage && sketchBgDrawH > 0) {
+      cropTop = 0;
+      cropBottom = sketchStrokes.length > 0 ? Math.max(sketchBgDrawH, Math.ceil(maxY + 24)) : sketchBgDrawH;
+    } else {
+      cropTop = Math.max(0, Math.floor(minY - 26));
+      cropBottom = Math.min(SKETCH_CANVAS_HEIGHT, Math.ceil(maxY + 26));
+    }
+
+    const cropH = Math.max(120, cropBottom - cropTop);
+    const scale = Math.min(2, 1400 / logicalW);
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = Math.round(logicalW * scale);
+    outCanvas.height = Math.round(cropH * scale);
+
+    const outCtx = outCanvas.getContext('2d');
+    outCtx.scale(scale, scale);
+    outCtx.fillStyle = '#ffffff';
+    outCtx.fillRect(0, 0, logicalW, cropH);
+
+    outCtx.save();
+    outCtx.translate(0, -cropTop);
+    if (sketchBgImage && sketchBgDrawH > 0) {
+      outCtx.drawImage(sketchBgImage, 0, 0, logicalW, sketchBgDrawH);
+    }
+    renderStrokeListToContext(outCtx, sketchStrokes);
+    outCtx.restore();
+
+    const dataUrl = outCanvas.toDataURL('image/jpeg', 0.92);
+    const targetImgRef = editingSketchImg;
+    closeReportSketchModal();
+
+    const editor = document.getElementById('reportEditorContent');
+    if (targetImgRef && editor && editor.contains(targetImgRef)) {
+      targetImgRef.src = dataUrl;
+      targetImgRef.setAttribute('data-handwriting', 'true');
+      scheduleAutoSave();
+      saveReportContentRealtime();
+      notifyToast('손필기 그림이 수정되었습니다.');
+      return;
+    }
+
+    if (sketchSavedInsertRange) {
+      savedSelectionRange = sketchSavedInsertRange;
+    }
+
+    const html = `
+      <figure class="report-image-figure">
+        <img src="${dataUrl}" data-handwriting="true" alt="손필기 그림" style="width: 100%;">
+      </figure>
+      <p><br></p>
+    `;
+    insertHtmlBlockAtCursor(html);
+    saveReportContentRealtime();
+    notifyToast('손필기 그림이 본문에 첨부되었습니다.');
   }
 
   function hideAllPopovers() {
@@ -2514,6 +3085,16 @@
           await insertImageFile(this.files[0]);
           this.value = '';
         }
+      };
+    }
+
+    // 손필기 그림 첨부
+    const btnHandwriting = document.getElementById('btnReportHandwriting');
+    if (btnHandwriting) {
+      bindNoBlurButton(btnHandwriting);
+      btnHandwriting.onclick = () => {
+        hideAllPopovers();
+        openReportSketchModal(null);
       };
     }
 
