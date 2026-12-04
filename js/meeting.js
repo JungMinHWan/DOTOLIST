@@ -1,50 +1,38 @@
 /**
- * GROW QUEST — 다운로드 전용 초심플 로컬 음성 녹음기 (meeting.js)
+ * GROW QUEST — 표준 MP3 직접 인코딩 로컬 음성 녹음기 (meeting.js)
  *
- * 특징:
- * 1. 서버 업로드 없음(0바이트), 앱 내부 중복 보관 없음(종료 즉시 기기 다운로드 폴더로만 파일 저장 후 메모리 즉시 해제)
- * 2. 녹음 시작 전(또는 녹음 중) 선택적으로 제목 입력 시 '서울시청 회의_2026-12-05_05-00.m4a' 형태로 저장
- * 3. 녹음 중 창을 닫아도 평소 GROW QUEST 화면 그대로 유지 (Screen Wake Lock으로 화면 자동 꺼짐 방지)
+ * 해결된 핵심 문제:
+ * 1. 기존 브라우저 MediaRecorder(fMP4/timeslice)의 '5초 길이 고정' 및 재생 시간(Duration) 깨짐 버그를 완전히 없애기 위해
+ *    마이크 원음(PCM)을 실시간으로 표준 MP3(64kbps 모노)로 직접 인코딩하여 정확한 전체 녹음 시간 보장
+ * 2. 서버 업로드 없음(0바이트), 앱 내부 중복 저장 없음(종료 즉시 기기 다운로드 폴더로만 파일 저장 후 메모리 즉시 해제)
+ * 3. 선택적 제목 입력 지원 ('서울시청 회의_2026-12-05_05-25.mp3')
  */
 
 (function () {
   let isRecording = false;
   let mediaStream = null;
-  let mediaRecorder = null;
-  let sessionChunks = [];
   let recordingStartedAt = 0;
   let timerInterval = null;
   let wakeLockSentinel = null;
 
+  // 실시간 MP3 인코더 상태
   let audioCtx = null;
-  let analyser = null;
-  let meterRafId = null;
+  let sourceNode = null;
+  let processorNode = null;
+  let silentGainNode = null;
+  let mp3Encoder = null;
+  let mp3DataChunks = [];
 
-  // 이전에 앱 내부 IndexedDB에 남아 있던 녹음 캐시 용량까지 기기에서 완전히 비워 공간 확보
+  // 폴백용 MediaRecorder (lamejs 미로드 환경 대비, timeslice 없이 호출)
+  let fallbackRecorder = null;
+  let fallbackChunks = [];
+
   function cleanupLegacyLocalDatabases() {
     if (!window.indexedDB || typeof indexedDB.deleteDatabase !== 'function') return;
     try {
       indexedDB.deleteDatabase('grow_quest_voice_recorder_db');
       indexedDB.deleteDatabase('grow_quest_meeting_outbox_db');
     } catch (_) {}
-  }
-
-  function selectBestAudioFormat() {
-    const candidates = [
-      { mime: 'audio/mp4;codecs=mp4a.40.2', ext: 'm4a' },
-      { mime: 'audio/mp4', ext: 'm4a' },
-      { mime: 'audio/webm;codecs=opus', ext: 'webm' },
-      { mime: 'audio/webm', ext: 'webm' },
-      { mime: 'audio/ogg;codecs=opus', ext: 'ogg' }
-    ];
-    if (typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function') {
-      for (const item of candidates) {
-        if (MediaRecorder.isTypeSupported(item.mime)) {
-          return item;
-        }
-      }
-    }
-    return { mime: '', ext: 'webm' };
   }
 
   function formatDuration(sec) {
@@ -101,52 +89,6 @@
     }
   }
 
-  async function startLevelMeter(stream) {
-    stopLevelMeter();
-    try {
-      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-      if (!AudioContextClass) return;
-      audioCtx = new AudioContextClass();
-      if (audioCtx.state === 'suspended') {
-        try { await audioCtx.resume(); } catch (_) {}
-      }
-      const source = audioCtx.createMediaStreamSource(stream);
-      analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 256;
-      source.connect(analyser);
-
-      const dataArr = new Uint8Array(analyser.frequencyBinCount);
-      const updateBar = () => {
-        if (!analyser || !isRecording) return;
-        analyser.getByteTimeDomainData(dataArr);
-        let maxDiff = 0;
-        for (let i = 0; i < dataArr.length; i++) {
-          const diff = Math.abs(dataArr[i] - 128);
-          if (diff > maxDiff) maxDiff = diff;
-        }
-        const pct = Math.min(100, Math.round((maxDiff / 64) * 100));
-        const fill = document.getElementById('recorderLevelFill');
-        if (fill) fill.style.width = `${pct}%`;
-        meterRafId = requestAnimationFrame(updateBar);
-      };
-      meterRafId = requestAnimationFrame(updateBar);
-    } catch (_) {}
-  }
-
-  function stopLevelMeter() {
-    if (meterRafId) {
-      cancelAnimationFrame(meterRafId);
-      meterRafId = null;
-    }
-    const fill = document.getElementById('recorderLevelFill');
-    if (fill) fill.style.width = '0%';
-    if (audioCtx) {
-      try { audioCtx.close(); } catch (_) {}
-      audioCtx = null;
-      analyser = null;
-    }
-  }
-
   function triggerFileDownload(blob, fileName) {
     if (!blob) return;
     const url = URL.createObjectURL(blob);
@@ -156,8 +98,28 @@
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    // 다운로드 시작 후 메모리 참조 즉시 해제
-    setTimeout(() => URL.revokeObjectURL(url), 8000);
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+
+  function floatTo16BitPCM(float32Array) {
+    const int16 = new Int16Array(float32Array.length);
+    for (let i = 0; i < float32Array.length; i++) {
+      const s = Math.max(-1, Math.min(1, float32Array[i]));
+      int16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+    }
+    return int16;
+  }
+
+  function updateLevelBarFromSamples(float32Array) {
+    const fill = document.getElementById('recorderLevelFill');
+    if (!fill) return;
+    let peak = 0;
+    for (let i = 0; i < float32Array.length; i += 4) {
+      const v = Math.abs(float32Array[i]);
+      if (v > peak) peak = v;
+    }
+    const pct = Math.min(100, Math.round(peak * 180));
+    fill.style.width = `${pct}%`;
   }
 
   async function toggleRecording() {
@@ -176,7 +138,8 @@
         audio: {
           echoCancellation: false,
           noiseSuppression: false,
-          autoGainControl: true
+          autoGainControl: true,
+          channelCount: 1
         }
       });
     } catch (_) {
@@ -188,53 +151,52 @@
       }
     }
 
-    const fmt = selectBestAudioFormat();
-    const recOptions = fmt.mime
-      ? { mimeType: fmt.mime, audioBitsPerSecond: 96000 }
-      : { audioBitsPerSecond: 96000 };
+    recordingStartedAt = Date.now();
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
 
-    try {
-      mediaRecorder = new MediaRecorder(mediaStream, recOptions);
-    } catch (_) {
-      mediaRecorder = new MediaRecorder(mediaStream);
+    // 1순위: lamejs 기반 실시간 표준 MP3 인코딩 (재생 시간 깨짐 0%, 전 기기·AI 서비스 완벽 호환)
+    if (window.lamejs && typeof window.lamejs.Mp3Encoder === 'function' && AudioContextClass) {
+      audioCtx = new AudioContextClass();
+      if (audioCtx.state === 'suspended') {
+        try { await audioCtx.resume(); } catch (_) {}
+      }
+
+      const sampleRate = audioCtx.sampleRate || 44100;
+      mp3Encoder = new window.lamejs.Mp3Encoder(1, sampleRate, 64);
+      mp3DataChunks = [];
+
+      sourceNode = audioCtx.createMediaStreamSource(mediaStream);
+      processorNode = audioCtx.createScriptProcessor(4096, 1, 1);
+      silentGainNode = audioCtx.createGain();
+      silentGainNode.gain.value = 0;
+
+      processorNode.onaudioprocess = (e) => {
+        if (!isRecording || !mp3Encoder) return;
+        const inputData = e.inputBuffer.getChannelData(0);
+        updateLevelBarFromSamples(inputData);
+        const pcm16 = floatTo16BitPCM(inputData);
+        const mp3Buf = mp3Encoder.encodeBuffer(pcm16);
+        if (mp3Buf && mp3Buf.length > 0) {
+          mp3DataChunks.push(new Int8Array(mp3Buf));
+        }
+      };
+
+      sourceNode.connect(processorNode);
+      processorNode.connect(silentGainNode);
+      silentGainNode.connect(audioCtx.destination);
+    } else {
+      // 오프라인 폴백: timeslice 인자 없이 단일 통짜 WebM 녹음
+      fallbackChunks = [];
+      const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : '';
+      fallbackRecorder = mime ? new MediaRecorder(mediaStream, { mimeType: mime }) : new MediaRecorder(mediaStream);
+      fallbackRecorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) fallbackChunks.push(ev.data);
+      };
+      fallbackRecorder.start();
     }
 
-    const actualMime = mediaRecorder.mimeType || fmt.mime || 'audio/webm';
-    const actualExt = actualMime.includes('mp4') ? 'm4a' : actualMime.includes('ogg') ? 'ogg' : 'webm';
-
-    sessionChunks = [];
-    recordingStartedAt = Date.now();
-    const startedAtCopy = recordingStartedAt;
-
-    mediaRecorder.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) {
-        sessionChunks.push(ev.data);
-      }
-    };
-
-    mediaRecorder.onstop = () => {
-      const titleInput = document.getElementById('recorderTitleInput');
-      const customTitle = titleInput ? titleInput.value.trim() : '';
-      const fileName = buildDownloadFileName(customTitle, new Date(startedAtCopy), actualExt);
-
-      const fullBlob = new Blob(sessionChunks, { type: actualMime });
-      // 앱 내부에 중복 보관하지 않도록 배열 즉시 비움
-      sessionChunks = [];
-
-      if (fullBlob.size > 500) {
-        triggerFileDownload(fullBlob, fileName);
-        if (titleInput) titleInput.value = '';
-        if (typeof window.showToast === 'function') {
-          window.showToast(`다운로드 완료: ${fileName}`);
-        }
-      }
-    };
-
-    mediaRecorder.start(5000);
     isRecording = true;
-
     await acquireWakeLock();
-    await startLevelMeter(mediaStream);
     startTimerUI();
     syncRecorderUI();
   }
@@ -242,15 +204,76 @@
   async function stopRecording() {
     if (!isRecording) return;
     isRecording = false;
-    stopTimerUI();
-    stopLevelMeter();
+    const startedAtCopy = recordingStartedAt;
 
-    if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+    stopTimerUI();
+    const fill = document.getElementById('recorderLevelFill');
+    if (fill) fill.style.width = '0%';
+
+    const titleInput = document.getElementById('recorderTitleInput');
+    const customTitle = titleInput ? titleInput.value.trim() : '';
+
+    if (mp3Encoder) {
       try {
-        mediaRecorder.stop();
+        const endBuf = mp3Encoder.flush();
+        if (endBuf && endBuf.length > 0) {
+          mp3DataChunks.push(new Int8Array(endBuf));
+        }
       } catch (_) {}
+
+      const mp3Blob = new Blob(mp3DataChunks, { type: 'audio/mpeg' });
+      mp3DataChunks = [];
+      mp3Encoder = null;
+
+      if (processorNode) {
+        try { processorNode.disconnect(); } catch (_) {}
+        processorNode = null;
+      }
+      if (sourceNode) {
+        try { sourceNode.disconnect(); } catch (_) {}
+        sourceNode = null;
+      }
+      if (silentGainNode) {
+        try { silentGainNode.disconnect(); } catch (_) {}
+        silentGainNode = null;
+      }
+      if (audioCtx) {
+        try { await audioCtx.close(); } catch (_) {}
+        audioCtx = null;
+      }
+
+      if (mp3Blob.size > 500) {
+        const fileName = buildDownloadFileName(customTitle, new Date(startedAtCopy), 'mp3');
+        triggerFileDownload(mp3Blob, fileName);
+        if (titleInput) titleInput.value = '';
+        if (typeof window.showToast === 'function') {
+          window.showToast(`저장 완료: ${fileName}`);
+        }
+      }
+    } else if (fallbackRecorder) {
+      const rec = fallbackRecorder;
+      fallbackRecorder = null;
+      await new Promise((resolve) => {
+        rec.onstop = () => {
+          const webmBlob = new Blob(fallbackChunks, { type: rec.mimeType || 'audio/webm' });
+          fallbackChunks = [];
+          if (webmBlob.size > 500) {
+            const fileName = buildDownloadFileName(customTitle, new Date(startedAtCopy), 'webm');
+            triggerFileDownload(webmBlob, fileName);
+            if (titleInput) titleInput.value = '';
+            if (typeof window.showToast === 'function') {
+              window.showToast(`저장 완료: ${fileName}`);
+            }
+          }
+          resolve();
+        };
+        if (rec.state !== 'inactive') {
+          try { rec.stop(); } catch (_) { resolve(); }
+        } else {
+          resolve();
+        }
+      });
     }
-    mediaRecorder = null;
 
     if (mediaStream) {
       mediaStream.getTracks().forEach((t) => {
@@ -348,6 +371,9 @@
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && isRecording) {
         acquireWakeLock();
+        if (audioCtx && audioCtx.state === 'suspended') {
+          audioCtx.resume().catch(() => {});
+        }
       }
     });
   }
