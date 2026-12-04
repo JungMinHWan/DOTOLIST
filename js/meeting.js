@@ -1,12 +1,12 @@
 /**
- * GROW QUEST — 제미나이 앱 원터치 연동 로컬 음성 녹음기 (meeting.js)
+ * GROW QUEST — 제미나이 앱 공유 연동 로컬 음성 녹음기 (meeting.js)
  *
- * 핵심 UX:
- * 1. 실시간 표준 MP3(64kbps 모노) 인코딩으로 정확한 녹음 길이 보장
- * 2. 모바일(갤럭시 등)에서 [녹음 종료] 터치 즉시:
- *    - 녹취록·요약·할 일 추출 요청 문구를 클립보드에 자동 복사
- *    - 안드로이드 기본 공유 창을 바로 띄워 Gemini 앱에 MP3 파일 즉시 첨부 (다운로드 폴더에 불필요한 파일 누적 방지)
- * 3. 혹시 공유 창을 닫았거나 PC에서 파일로 받고 싶을 때를 위해 종료 직후에만 [제미나이로 보내기] / [파일 저장] 보조 버튼 표시 (창 닫으면 메모리 즉시 해제)
+ * 수정된 핵심 사항:
+ * 1. 이전 버전에서 클립보드 복사(execCommand)가 브라우저의 클릭 제스처 권한을 소모해 버려서
+ *    navigator.share(공유 창)가 차단되고 파일 다운로드로 넘어가던 버그를 완벽 수정:
+ *    - [녹음 종료] 클릭 시: 마이크 해제 + MP3 생성 + 요청 문구 클립보드 자동 복사 완료 (자동 다운로드 안 함)
+ *    - [제미나이로 보내기] 클릭 시: 첫 줄에서 순수하게 navigator.share({ files })만 호출하여 갤럭시 공유 창 즉시 실행 (절대 중복 다운로드하지 않음)
+ * 2. [파일 저장] 버튼은 1회 저장 후 '저장됨'으로 비활성화하여 중복 다운로드 원천 방지
  */
 
 (function () {
@@ -16,7 +16,6 @@
   let timerInterval = null;
   let wakeLockSentinel = null;
 
-  // 실시간 MP3 인코더 상태
   let audioCtx = null;
   let sourceNode = null;
   let processorNode = null;
@@ -24,12 +23,11 @@
   let mp3Encoder = null;
   let mp3DataChunks = [];
 
-  // 폴백용 MediaRecorder
   let fallbackRecorder = null;
   let fallbackChunks = [];
 
-  // 방금 끝낸 녹음 1건만 모달이 열려 있는 동안 임시 메모리에 유지 (디스크 중복 저장 없음)
-  let lastFinishedItem = null; // { file, blob, fileName, customTitle }
+  // 방금 완료한 녹음 파일 (창을 닫거나 새 녹음 시작 시 즉시 메모리 해제)
+  let lastFinishedItem = null;
 
   function cleanupLegacyLocalDatabases() {
     if (!window.indexedDB || typeof indexedDB.deleteDatabase !== 'function') return;
@@ -37,10 +35,6 @@
       indexedDB.deleteDatabase('grow_quest_voice_recorder_db');
       indexedDB.deleteDatabase('grow_quest_meeting_outbox_db');
     } catch (_) {}
-  }
-
-  function isMobileDevice() {
-    return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
   }
 
   function formatDuration(sec) {
@@ -61,15 +55,18 @@
       .trim();
   }
 
-  function buildDownloadFileName(customTitle, dateObj, ext) {
+  function buildTimeStamp(dateObj) {
     const d = dateObj || new Date();
     const yyyy = d.getFullYear();
     const mm = String(d.getMonth() + 1).padStart(2, '0');
     const dd = String(d.getDate()).padStart(2, '0');
     const hh = String(d.getHours()).padStart(2, '0');
     const min = String(d.getMinutes()).padStart(2, '0');
-    const stamp = `${yyyy}-${mm}-${dd}_${hh}-${min}`;
+    return `${yyyy}-${mm}-${dd}_${hh}-${min}`;
+  }
 
+  function buildDownloadFileName(customTitle, dateObj, ext) {
+    const stamp = buildTimeStamp(dateObj);
     const cleanTitle = sanitizeFileName(customTitle);
     if (cleanTitle) {
       return `${cleanTitle}_${stamp}.${ext}`;
@@ -92,77 +89,74 @@
     );
   }
 
-  // 사용자 제스처(클릭) 흐름을 끊지 않고 클립보드에 즉시 복사
-  function copyPromptSynchronouslyAndAsync(promptText) {
+  async function copyTextToClipboard(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_) {}
+    }
     try {
       const ta = document.createElement('textarea');
-      ta.value = promptText;
+      ta.value = text;
       ta.setAttribute('readonly', '');
       ta.style.position = 'fixed';
       ta.style.top = '-9999px';
       ta.style.left = '-9999px';
       document.body.appendChild(ta);
       ta.select();
-      document.execCommand('copy');
+      const ok = document.execCommand('copy');
       document.body.removeChild(ta);
-    } catch (_) {}
-
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      navigator.clipboard.writeText(promptText).catch(() => {});
-    }
-  }
-
-  function canShareAudioFile(fileObj) {
-    if (!fileObj || typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') {
-      return false;
-    }
-    try {
-      return navigator.canShare({ files: [fileObj] });
+      return ok;
     } catch (_) {
       return false;
     }
   }
 
-  async function shareRecordingToAI(item) {
-    if (!item || !item.file) return false;
-    const promptText = buildGeminiPrompt(item.customTitle);
+  function setStatusHint(msg) {
+    const el = document.getElementById('recorderStatusHint');
+    if (!el) return;
+    if (msg) {
+      el.textContent = msg;
+      el.classList.remove('hidden');
+    } else {
+      el.textContent = '';
+      el.classList.add('hidden');
+    }
+  }
 
-    // 1) 클립보드에 녹취록 요청 문구 자동 복사
-    copyPromptSynchronouslyAndAsync(promptText);
+  // [제미나이로 보내기] 전용 함수: 클릭 제스처를 소모하는 다른 작업 없이 첫 줄에서 곧바로 시스템 공유 시트만 호출
+  async function handleShareButtonClick() {
+    if (!lastFinishedItem) return;
 
-    // 2) 기기 공유 시트(제미나이 앱 선택 창) 호출
-    if (canShareAudioFile(item.file)) {
-      let sharePayload = { files: [item.file], title: item.customTitle || '회의 녹음' };
-      try {
-        if (navigator.canShare({ files: [item.file], text: promptText })) {
-          sharePayload = {
-            files: [item.file],
-            title: item.customTitle || '회의 녹음',
-            text: promptText
-          };
-        }
-      } catch (_) {}
+    if (typeof navigator.share !== 'function') {
+      setStatusHint('이 브라우저는 앱 바로 공유를 지원하지 않습니다. 옆의 [파일 저장]을 이용해 주세요.');
+      return;
+    }
 
-      try {
-        if (typeof window.showToast === 'function') {
-          window.showToast('요청 문구가 복사되었습니다. Gemini를 선택해 붙여넣으세요.');
-        }
-        await navigator.share(sharePayload);
-        return true;
-      } catch (err) {
-        // 사용자가 공유 창만 닫은 경우(AbortError)는 오류가 아님
-        if (err && err.name === 'AbortError') {
-          return false;
-        }
+    // 한글 파일명이 일부 브라우저 공유 캐시에서 거부될 경우를 대비해 안전한 공유 파일 객체 준비
+    let shareFile = lastFinishedItem.shareFile;
+    if (typeof navigator.canShare === 'function') {
+      if (!navigator.canShare({ files: [shareFile] })) {
+        shareFile = lastFinishedItem.asciiShareFile;
+      }
+      if (!navigator.canShare({ files: [shareFile] })) {
+        setStatusHint('현재 기기 브라우저에서는 오디오 파일 직접 공유가 지원되지 않습니다.');
+        return;
       }
     }
 
-    // 공유 미지원 환경(데스크톱 등)에서는 파일 다운로드 + 문구 복사로 동작
-    triggerFileDownload(item.blob, item.fileName);
-    if (typeof window.showToast === 'function') {
-      window.showToast('녹음 파일 저장 및 요청 문구가 복사되었습니다.');
+    try {
+      await navigator.share({
+        files: [shareFile]
+      });
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        // 사용자가 공유 시트를 닫은 경우 아무 동작 안 함
+        return;
+      }
+      setStatusHint(`공유 창을 열지 못했습니다 (${err.message || '권한 제한'}).`);
     }
-    return true;
   }
 
   async function acquireWakeLock() {
@@ -220,9 +214,14 @@
 
   function updateDoneRowVisibility() {
     const row = document.getElementById('recorderDoneRow');
+    const dlBtn = document.getElementById('btnDownloadRecordingFile');
     if (!row) return;
     if (!isRecording && lastFinishedItem) {
       row.classList.remove('hidden');
+      if (dlBtn) {
+        dlBtn.disabled = Boolean(lastFinishedItem.downloaded);
+        dlBtn.textContent = lastFinishedItem.downloaded ? '저장됨' : '파일 저장';
+      }
     } else {
       row.classList.add('hidden');
     }
@@ -230,8 +229,7 @@
 
   function toggleRecording() {
     if (isRecording) {
-      // 중요: 모바일 공유 창(navigator.share)이 클릭 제스처 안에서 즉시 열리도록 동기 흐름 유지
-      stopRecordingAndShare();
+      stopRecording();
     } else {
       startRecording();
     }
@@ -240,8 +238,8 @@
   async function startRecording() {
     if (isRecording) return;
 
-    // 이전 임시 메모리 해제
     lastFinishedItem = null;
+    setStatusHint('');
     updateDoneRowVisibility();
 
     try {
@@ -310,14 +308,53 @@
     syncRecorderUI();
   }
 
-  function stopRecordingAndShare() {
+  async function finalizeFinishedAudio(blob, mimeType, ext, customTitle, startedAtMs) {
+    if (!blob || blob.size <= 500) return;
+
+    const startedDate = new Date(startedAtMs);
+    const fileName = buildDownloadFileName(customTitle, startedDate, ext);
+    const asciiName = `meeting_${buildTimeStamp(startedDate)}.${ext}`;
+
+    const shareFile = new File([blob], fileName, { type: mimeType });
+    const asciiShareFile = new File([blob], asciiName, { type: mimeType });
+
+    lastFinishedItem = {
+      blob,
+      shareFile,
+      asciiShareFile,
+      fileName,
+      customTitle,
+      downloaded: false
+    };
+
+    const titleInput = document.getElementById('recorderTitleInput');
+    if (titleInput) titleInput.value = '';
+
+    // [녹음 종료] 시점에만 프롬프트를 미리 복사해 두어, 다음 [제미나이로 보내기] 터치 시 제스처 충돌이 일어나지 않게 분리
+    const promptText = buildGeminiPrompt(customTitle);
+    await copyTextToClipboard(promptText);
+
+    updateDoneRowVisibility();
+    setStatusHint('녹취록 요청 문구가 자동 복사되었습니다. 아래 [제미나이로 보내기]를 눌러 Gemini 앱을 선택하세요.');
+  }
+
+  async function stopRecording() {
     if (!isRecording) return;
     isRecording = false;
     const startedAtCopy = recordingStartedAt;
+    const elapsedSec = Math.floor((Date.now() - startedAtCopy) / 1000);
 
     stopTimerUI();
+    const timerEl = document.getElementById('recorderTimerText');
+    if (timerEl) {
+      timerEl.classList.remove('is-recording');
+      timerEl.textContent = formatDuration(elapsedSec);
+    }
     const fill = document.getElementById('recorderLevelFill');
-    if (fill) fill.style.width = '0%';
+    if (fill) {
+      fill.classList.remove('is-recording');
+      fill.style.width = '0%';
+    }
 
     const titleInput = document.getElementById('recorderTitleInput');
     const customTitle = titleInput ? titleInput.value.trim() : '';
@@ -347,53 +384,25 @@
         silentGainNode = null;
       }
       if (audioCtx) {
-        audioCtx.close().catch(() => {});
+        try { await audioCtx.close(); } catch (_) {}
         audioCtx = null;
       }
 
       cleanupStreamAndWakeLock();
-      syncRecorderUI();
-
-      if (mp3Blob.size > 500) {
-        const fileName = buildDownloadFileName(customTitle, new Date(startedAtCopy), 'mp3');
-        const mp3File = new File([mp3Blob], fileName, { type: 'audio/mpeg' });
-        lastFinishedItem = { file: mp3File, blob: mp3Blob, fileName, customTitle };
-        if (titleInput) titleInput.value = '';
-        updateDoneRowVisibility();
-
-        // 모바일에서는 클릭 제스처 즉시 공유 시트(Gemini) + 클립보드 자동 복사 실행
-        if (isMobileDevice() && canShareAudioFile(mp3File)) {
-          shareRecordingToAI(lastFinishedItem);
-        } else {
-          // PC(맥북 등)에서는 MP3 다운로드 + 프롬프트 자동 복사 실행
-          copyPromptSynchronouslyAndAsync(buildGeminiPrompt(customTitle));
-          triggerFileDownload(mp3Blob, fileName);
-          if (typeof window.showToast === 'function') {
-            window.showToast(`저장 완료 및 AI 요청 문구 복사됨: ${fileName}`);
-          }
-        }
-      }
+      syncRecorderUI(true);
+      await finalizeFinishedAudio(mp3Blob, 'audio/mpeg', 'mp3', customTitle, startedAtCopy);
       return;
     }
 
     if (fallbackRecorder) {
       const rec = fallbackRecorder;
       fallbackRecorder = null;
-      rec.onstop = () => {
+      rec.onstop = async () => {
         const webmBlob = new Blob(fallbackChunks, { type: rec.mimeType || 'audio/webm' });
         fallbackChunks = [];
         cleanupStreamAndWakeLock();
-        syncRecorderUI();
-
-        if (webmBlob.size > 500) {
-          const fileName = buildDownloadFileName(customTitle, new Date(startedAtCopy), 'webm');
-          const webmFile = new File([webmBlob], fileName, { type: 'audio/webm' });
-          lastFinishedItem = { file: webmFile, blob: webmBlob, fileName, customTitle };
-          if (titleInput) titleInput.value = '';
-          updateDoneRowVisibility();
-          copyPromptSynchronouslyAndAsync(buildGeminiPrompt(customTitle));
-          triggerFileDownload(webmBlob, fileName);
-        }
+        syncRecorderUI(true);
+        await finalizeFinishedAudio(webmBlob, 'audio/webm', 'webm', customTitle, startedAtCopy);
       };
       if (rec.state !== 'inactive') {
         try { rec.stop(); } catch (_) {}
@@ -432,7 +441,7 @@
     }
   }
 
-  function syncRecorderUI() {
+  function syncRecorderUI(keepStoppedTimer = false) {
     const btn = document.getElementById('btnMeetingToggleRecord');
     const timerEl = document.getElementById('recorderTimerText');
     const fillEl = document.getElementById('recorderLevelFill');
@@ -446,12 +455,15 @@
       if (fillEl) fillEl.classList.add('is-recording');
     } else {
       if (btn) {
-        btn.textContent = '녹음 시작';
+        btn.textContent = '새 녹음 시작';
         btn.classList.remove('is-recording');
+        if (!lastFinishedItem) btn.textContent = '녹음 시작';
       }
       if (timerEl) {
         timerEl.classList.remove('is-recording');
-        timerEl.textContent = '00:00';
+        if (!keepStoppedTimer && !lastFinishedItem) {
+          timerEl.textContent = '00:00';
+        }
       }
       if (fillEl) fillEl.classList.remove('is-recording');
     }
@@ -471,16 +483,16 @@
       try { await audioCtx.resume(); } catch (_) {}
     }
 
-    syncRecorderUI();
+    syncRecorderUI(Boolean(lastFinishedItem));
   }
 
   function closeModal() {
     const overlay = document.getElementById('meetingModalOverlay');
     if (overlay) overlay.classList.add('hidden');
 
-    // 녹음 중이 아닐 때 창을 닫으면 임시 메모리도 즉시 비워 기기 메모리 절약
     if (!isRecording) {
       lastFinishedItem = null;
+      setStatusHint('');
       updateDoneRowVisibility();
     }
 
@@ -504,20 +516,15 @@
 
     document.getElementById('btnMeetingToggleRecord')?.addEventListener('click', toggleRecording);
 
-    document.getElementById('btnShareRecordingAI')?.addEventListener('click', () => {
-      if (lastFinishedItem) {
-        shareRecordingToAI(lastFinishedItem);
-      }
-    });
+    document.getElementById('btnShareRecordingAI')?.addEventListener('click', handleShareButtonClick);
 
-    document.getElementById('btnDownloadRecordingFile')?.addEventListener('click', () => {
-      if (lastFinishedItem) {
-        copyPromptSynchronouslyAndAsync(buildGeminiPrompt(lastFinishedItem.customTitle));
-        triggerFileDownload(lastFinishedItem.blob, lastFinishedItem.fileName);
-        if (typeof window.showToast === 'function') {
-          window.showToast(`파일 저장 완료: ${lastFinishedItem.fileName}`);
-        }
-      }
+    document.getElementById('btnDownloadRecordingFile')?.addEventListener('click', async () => {
+      if (!lastFinishedItem || lastFinishedItem.downloaded) return;
+      lastFinishedItem.downloaded = true;
+      updateDoneRowVisibility();
+      await copyTextToClipboard(buildGeminiPrompt(lastFinishedItem.customTitle));
+      triggerFileDownload(lastFinishedItem.blob, lastFinishedItem.fileName);
+      setStatusHint(`다운로드 폴더에 저장되었습니다: ${lastFinishedItem.fileName}`);
     });
 
     document.addEventListener('visibilitychange', () => {

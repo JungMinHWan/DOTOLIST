@@ -199,6 +199,23 @@
   cursor: pointer;
 }
 
-.recorder-download-sub-btn:hover {
+.recorder-download-sub-btn:hover:not(:disabled) {
   background: #f1f5f9;
+}
+
+.recorder-download-sub-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.recorder-status-hint {
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  text-align: center;
+  line-height: 1.45;
+}
+
+.recorder-status-hint.hidden {
+  display: none !important;
 }
