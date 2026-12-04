@@ -1,14 +1,14 @@
 /**
- * GROW QUEST — 제미나이 앱 직결 로컬 음성 녹음기 (meeting.js)
+ * GROW QUEST — 로컬 음성 녹음 + 녹음 히스토리 & 제미나이 녹취록 보관함 (meeting.js)
  *
- * 동작 흐름:
- * 1. 서버 업로드 0원 / 앱 내부 DB 중복 저장 0건 (오직 휴대폰 다운로드 폴더에 MP3 1회만 저장)
- * 2. [녹음 종료] 클릭 시 즉시:
- *    - 표준 MP3 파일 1회 자동 다운로드 (재다운로드 절대 없음)
- *    - 회의록·녹취록 작성 요청 문구 클립보드 자동 복사
- * 3. [제미나이 앱 열기] 클릭 시:
- *    - 권한 오류가 발생하는 브라우저 공유 창(navigator.share)을 쓰지 않고,
- *      안드로이드 앱 인텐트(com.google.android.apps.bard)로 갤럭시에 설치된 Gemini 앱을 직접 실행
+ * 핵심 원칙:
+ * 1. 서버 용량/비용 0원: 음성 파일(.mp3)은 휴대폰 다운로드 폴더에 1회만 저장하며,
+ *    서버(Supabase meetings 테이블)에는 가벼운 텍스트(제목, 날짜, 길이, 파일명, 붙여넣은 녹취록)만 저장합니다.
+ * 2. [녹음 종료] 시:
+ *    - MP3 파일 1회 다운로드 + 제미나이 요청 문구 자동 복사
+ *    - 녹음 히스토리에 즉시 추가되고 해당 항목의 녹취록 입력창이 자동으로 펼쳐짐
+ * 3. 제미나이에서 녹취록을 복사해 돌아온 뒤:
+ *    - 펼쳐진 항목에서 [붙여넣기] 버튼 터치(또는 입력창에 직접 붙여넣기)만으로 즉시 저장·동기화
  */
 
 (function () {
@@ -28,9 +28,12 @@
   let fallbackRecorder = null;
   let fallbackChunks = [];
 
-  // 방금 완료한 녹음 메타데이터 (창을 닫거나 새 녹음 시작 시 즉시 해제)
   let lastFinishedItem = null;
+  let historyItems = [];
+  let expandedMeetingId = null;
+  let currentSearchKeyword = '';
 
+  const LOCAL_HISTORY_CACHE_KEY = 'grow_quest_meeting_history_v1';
   const GEMINI_WEB_URL = 'https://gemini.google.com/app';
   const GEMINI_ANDROID_INTENT_URL =
     'intent://gemini.google.com/app#Intent;scheme=https;package=com.google.android.apps.bard;S.browser_fallback_url=https%3A%2F%2Fgemini.google.com%2Fapp;end';
@@ -39,11 +42,32 @@
     return /Android/i.test(navigator.userAgent || '');
   }
 
+  function getGeminiHref() {
+    return isAndroidDevice() ? GEMINI_ANDROID_INTENT_URL : GEMINI_WEB_URL;
+  }
+
   function cleanupLegacyLocalDatabases() {
     if (!window.indexedDB || typeof indexedDB.deleteDatabase !== 'function') return;
     try {
       indexedDB.deleteDatabase('grow_quest_voice_recorder_db');
       indexedDB.deleteDatabase('grow_quest_meeting_outbox_db');
+    } catch (_) {}
+  }
+
+  function loadLocalHistoryCache() {
+    try {
+      const raw = localStorage.getItem(LOCAL_HISTORY_CACHE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function saveLocalHistoryCache(items) {
+    try {
+      localStorage.setItem(LOCAL_HISTORY_CACHE_KEY, JSON.stringify((items || []).slice(0, 100)));
     } catch (_) {}
   }
 
@@ -56,6 +80,57 @@
       return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
     }
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+
+  function formatLocalDateStr(dateObj) {
+    const d = dateObj || new Date();
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  }
+
+  function formatDefaultTitle(dateObj) {
+    const d = dateObj || new Date();
+    const m = d.getMonth() + 1;
+    const day = d.getDate();
+    const hh = String(d.getHours()).padStart(2, '0');
+    const min = String(d.getMinutes()).padStart(2, '0');
+    return `녹음 ${m}월 ${day}일 ${hh}:${min}`;
+  }
+
+  function formatHistoryMeta(item) {
+    const parts = [];
+    if (item.created_at) {
+      const d = new Date(item.created_at);
+      if (!Number.isNaN(d.getTime())) {
+        const yyyy = d.getFullYear();
+        const mm = String(d.getMonth() + 1).padStart(2, '0');
+        const dd = String(d.getDate()).padStart(2, '0');
+        const hh = String(d.getHours()).padStart(2, '0');
+        const min = String(d.getMinutes()).padStart(2, '0');
+        parts.push(`${yyyy}-${mm}-${dd} ${hh}:${min}`);
+      } else if (item.meeting_date) {
+        parts.push(item.meeting_date);
+      }
+    } else if (item.meeting_date) {
+      parts.push(item.meeting_date);
+    }
+
+    if (typeof item.duration_seconds === 'number' && item.duration_seconds > 0) {
+      parts.push(`길이 ${formatDuration(item.duration_seconds)}`);
+    }
+
+    return parts.join(' · ');
+  }
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   function sanitizeFileName(rawTitle) {
@@ -140,8 +215,7 @@
     }
   }
 
-  function configureGeminiLinkElement() {
-    const linkEl = document.getElementById('btnOpenGeminiApp');
+  function configureGeminiLinkElement(linkEl) {
     if (!linkEl) return;
     if (isAndroidDevice()) {
       linkEl.setAttribute('href', GEMINI_ANDROID_INTENT_URL);
@@ -150,6 +224,249 @@
       linkEl.setAttribute('href', GEMINI_WEB_URL);
       linkEl.setAttribute('target', '_blank');
     }
+  }
+
+  async function syncPendingLocalItemsToServer() {
+    if (!window.SupabaseAPI || typeof window.SupabaseAPI.createCompletedMeeting !== 'function') return;
+    const cached = loadLocalHistoryCache();
+    const pending = cached.filter((it) => String(it.meeting_id || '').startsWith('local_'));
+    if (pending.length === 0) return;
+
+    let changed = false;
+    for (const item of pending) {
+      const res = await window.SupabaseAPI.createCompletedMeeting({
+        title: item.title,
+        meetingDate: item.meeting_date,
+        durationSeconds: item.duration_seconds,
+        fileName: item.memo,
+        transcript: item.transcript
+      });
+      if (res && res.success && res.data) {
+        const idx = cached.findIndex((c) => c.meeting_id === item.meeting_id);
+        if (idx !== -1) {
+          if (expandedMeetingId === item.meeting_id) {
+            expandedMeetingId = res.data.meeting_id;
+          }
+          cached[idx] = res.data;
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      saveLocalHistoryCache(cached);
+    }
+  }
+
+  async function loadHistory() {
+    await syncPendingLocalItemsToServer();
+
+    let remoteList = [];
+    if (window.SupabaseAPI && typeof window.SupabaseAPI.getMeetings === 'function') {
+      remoteList = await window.SupabaseAPI.getMeetings('');
+    }
+
+    const localCached = loadLocalHistoryCache();
+    const localOnly = localCached.filter((it) => String(it.meeting_id || '').startsWith('local_'));
+
+    if (remoteList.length > 0) {
+      const merged = [...localOnly, ...remoteList];
+      historyItems = merged;
+      saveLocalHistoryCache(merged);
+    } else {
+      historyItems = localCached;
+    }
+
+    renderHistoryList();
+  }
+
+  async function addNewHistoryRecord({ title, meetingDate, durationSeconds, fileName }) {
+    const finalTitle = title || '음성 녹음';
+    const nowIso = new Date().toISOString();
+
+    if (window.SupabaseAPI && typeof window.SupabaseAPI.createCompletedMeeting === 'function') {
+      const res = await window.SupabaseAPI.createCompletedMeeting({
+        title: finalTitle,
+        meetingDate,
+        durationSeconds,
+        fileName,
+        transcript: ''
+      });
+      if (res && res.success && res.data) {
+        historyItems = [res.data, ...historyItems.filter((it) => it.meeting_id !== res.data.meeting_id)];
+        expandedMeetingId = res.data.meeting_id;
+        saveLocalHistoryCache(historyItems);
+        renderHistoryList();
+        return res.data;
+      }
+    }
+
+    // 오프라인이거나 일시 오류 시 로컬 캐시에 먼저 보관 후 다음 연결 때 자동 동기화
+    const fallbackRow = {
+      meeting_id: `local_${Date.now()}`,
+      title: finalTitle,
+      meeting_date: meetingDate,
+      status: 'completed',
+      duration_seconds: durationSeconds || 0,
+      transcript: '',
+      memo: fileName || '',
+      created_at: nowIso,
+      updated_at: nowIso
+    };
+    historyItems = [fallbackRow, ...historyItems];
+    expandedMeetingId = fallbackRow.meeting_id;
+    saveLocalHistoryCache(historyItems);
+    renderHistoryList();
+    return fallbackRow;
+  }
+
+  async function saveHistoryItemChanges(meetingId, newTitle, newTranscript, feedbackEl) {
+    const idx = historyItems.findIndex((it) => String(it.meeting_id) === String(meetingId));
+    if (idx === -1) return false;
+
+    const cleanTitle = (newTitle || '').trim() || historyItems[idx].title || '음성 녹음';
+    const cleanTranscript = String(newTranscript ?? '');
+
+    historyItems[idx] = {
+      ...historyItems[idx],
+      title: cleanTitle,
+      transcript: cleanTranscript,
+      status: 'completed',
+      updated_at: new Date().toISOString()
+    };
+    saveLocalHistoryCache(historyItems);
+
+    if (!String(meetingId).startsWith('local_') && window.SupabaseAPI && typeof window.SupabaseAPI.updateMeetingMeta === 'function') {
+      const res = await window.SupabaseAPI.updateMeetingMeta(meetingId, {
+        title: cleanTitle,
+        transcript: cleanTranscript,
+        status: 'completed'
+      });
+      if (res && res.success && res.data) {
+        historyItems[idx] = res.data;
+        saveLocalHistoryCache(historyItems);
+      }
+    }
+
+    // 요약 배지 및 제목 텍스트만 즉시 갱신 (열려 있는 입력창 포커스 유지)
+    const card = document.querySelector(`.recorder-history-card[data-meeting-id="${CSS.escape(String(meetingId))}"]`);
+    if (card) {
+      const sumTitle = card.querySelector('.recorder-history-item-title');
+      if (sumTitle) sumTitle.textContent = cleanTitle;
+      const badge = card.querySelector('.recorder-history-badge');
+      if (badge) {
+        const hasText = cleanTranscript.trim().length > 0;
+        badge.textContent = hasText ? '녹취록 저장됨' : '녹취록 전';
+        badge.classList.toggle('has-transcript', hasText);
+      }
+    }
+
+    if (feedbackEl) {
+      feedbackEl.textContent = '저장됨';
+      setTimeout(() => {
+        if (feedbackEl.textContent === '저장됨') feedbackEl.textContent = '';
+      }, 2000);
+    }
+    return true;
+  }
+
+  async function deleteHistoryItem(meetingId) {
+    if (!confirm('이 녹음 히스토리와 저장된 녹취록을 삭제할까요?')) return;
+
+    if (!String(meetingId).startsWith('local_') && window.SupabaseAPI && typeof window.SupabaseAPI.deleteMeeting === 'function') {
+      await window.SupabaseAPI.deleteMeeting(meetingId);
+    }
+
+    historyItems = historyItems.filter((it) => String(it.meeting_id) !== String(meetingId));
+    if (String(expandedMeetingId) === String(meetingId)) {
+      expandedMeetingId = null;
+    }
+    saveLocalHistoryCache(historyItems);
+    renderHistoryList();
+  }
+
+  function getFilteredHistoryItems() {
+    const kw = (currentSearchKeyword || '').trim().toLowerCase();
+    if (!kw) return historyItems;
+    return historyItems.filter((it) => {
+      const t = String(it.title || '').toLowerCase();
+      const tr = String(it.transcript || '').toLowerCase();
+      const m = String(it.memo || '').toLowerCase();
+      return t.includes(kw) || tr.includes(kw) || m.includes(kw);
+    });
+  }
+
+  function renderHistoryList() {
+    const listEl = document.getElementById('recorderHistoryList');
+    const countEl = document.getElementById('recorderHistoryCount');
+    if (!listEl) return;
+
+    if (countEl) {
+      countEl.textContent = String(historyItems.length);
+    }
+
+    const filtered = getFilteredHistoryItems();
+    if (filtered.length === 0) {
+      listEl.innerHTML = `<div class="recorder-history-empty">${
+        currentSearchKeyword.trim() ? '검색 결과가 없습니다.' : '아직 저장된 녹음 이력이 없습니다.'
+      }</div>`;
+      return;
+    }
+
+    const geminiHref = escapeHtml(getGeminiHref());
+    const geminiTargetAttr = isAndroidDevice() ? '' : ' target="_blank" rel="noopener noreferrer"';
+
+    listEl.innerHTML = filtered
+      .map((item) => {
+        const idStr = String(item.meeting_id);
+        const isExpanded = String(expandedMeetingId) === idStr;
+        const hasTranscript = Boolean((item.transcript || '').trim());
+        const metaStr = formatHistoryMeta(item);
+        const fileLine = item.memo
+          ? `<div class="recorder-detail-file-info">저장 파일명: ${escapeHtml(item.memo)}</div>`
+          : '';
+
+        return `
+          <div class="recorder-history-card${isExpanded ? ' is-expanded' : ''}" data-meeting-id="${escapeHtml(idStr)}">
+            <button type="button" class="recorder-history-summary" data-action="toggle-expand">
+              <div class="recorder-history-main">
+                <div class="recorder-history-item-title">${escapeHtml(item.title || '음성 녹음')}</div>
+                <div class="recorder-history-item-meta">${escapeHtml(metaStr)}</div>
+              </div>
+              <span class="recorder-history-badge${hasTranscript ? ' has-transcript' : ''}">${
+                hasTranscript ? '녹취록 저장됨' : '녹취록 전'
+              }</span>
+            </button>
+            ${
+              isExpanded
+                ? `
+              <div class="recorder-history-detail">
+                <div class="recorder-detail-top-row">
+                  <input type="text" class="recorder-detail-title-input" value="${escapeHtml(item.title || '')}" placeholder="회의·녹음 제목">
+                  <a href="${geminiHref}"${geminiTargetAttr} class="recorder-detail-gemini-link" data-action="open-gemini-item">제미나이 열기</a>
+                </div>
+                ${fileLine}
+                <textarea class="recorder-detail-textarea" placeholder="제미나이에서 복사한 회의 요약·녹취록을 여기에 붙여넣으세요.">${escapeHtml(
+                  item.transcript || ''
+                )}</textarea>
+                <div class="recorder-detail-actions">
+                  <div class="recorder-detail-left-btns">
+                    <button type="button" class="recorder-mini-btn paste" data-action="paste-transcript">붙여넣기</button>
+                    <button type="button" class="recorder-mini-btn" data-action="copy-transcript">내용 복사</button>
+                    <span class="recorder-save-feedback"></span>
+                  </div>
+                  <div class="recorder-detail-right-btns">
+                    <button type="button" class="recorder-mini-btn danger" data-action="delete-item">삭제</button>
+                    <button type="button" class="recorder-mini-btn primary" data-action="save-item">저장</button>
+                  </div>
+                </div>
+              </div>
+            `
+                : ''
+            }
+          </div>
+        `;
+      })
+      .join('');
   }
 
   async function acquireWakeLock() {
@@ -207,9 +524,10 @@
 
   function updateDoneRowVisibility() {
     const row = document.getElementById('recorderDoneRow');
+    const linkEl = document.getElementById('btnOpenGeminiApp');
     if (!row) return;
     if (!isRecording && lastFinishedItem) {
-      configureGeminiLinkElement();
+      configureGeminiLinkElement(linkEl);
       row.classList.remove('hidden');
     } else {
       row.classList.add('hidden');
@@ -297,19 +615,20 @@
     syncRecorderUI();
   }
 
-  async function finalizeAndSaveOnce(blob, ext, customTitle, startedAtMs) {
+  async function finalizeAndSaveOnce(blob, ext, customTitle, startedAtMs, elapsedSec) {
     if (!blob || blob.size <= 500) return;
 
     const startedDate = new Date(startedAtMs);
+    const displayTitle = customTitle || formatDefaultTitle(startedDate);
     const fileName = buildDownloadFileName(customTitle, startedDate, ext);
-    const promptText = buildGeminiPrompt(customTitle);
+    const promptText = buildGeminiPrompt(customTitle || displayTitle);
 
-    // [녹음 종료] 클릭 제스처 안에서 즉시 1회만 다운로드 실행 (중복 다운로드 원천 차단)
+    // 1. 휴대폰 다운로드 폴더에 MP3 파일 단 1회 저장
     triggerFileDownloadOnce(blob, fileName);
 
     lastFinishedItem = {
       fileName,
-      customTitle,
+      customTitle: displayTitle,
       promptText
     };
 
@@ -318,10 +637,19 @@
 
     updateDoneRowVisibility();
     setStatusHint(
-      `저장 완료 (${fileName}) · 요청 문구도 복사되었습니다. [제미나이 앱 열기] 후 + -> 파일 -> 좌측 상단 메뉴(≡) -> 다운로드에서 파일을 고르고 붙여넣기 하세요.`
+      `다운로드 저장 및 요청 문구 복사 완료! [제미나이 앱 열기]에서 녹취록을 만든 뒤 아래 히스토리의 [붙여넣기]로 보관하세요.`
     );
 
+    // 2. 클립보드에 제미나이 요청 문구 복사
     await copyTextToClipboard(promptText);
+
+    // 3. 앱 히스토리(Supabase meetings 텍스트 레코드)에 즉시 등록 후 펼침 상태로 표시
+    await addNewHistoryRecord({
+      title: displayTitle,
+      meetingDate: formatLocalDateStr(startedDate),
+      durationSeconds: Math.max(1, elapsedSec || 1),
+      fileName
+    });
   }
 
   async function stopRecording() {
@@ -376,8 +704,7 @@
       cleanupStreamAndWakeLock();
       syncRecorderUI(true);
 
-      // await 전에 먼저 동기적으로 파일 1회 다운로드 + 클립보드 복사를 수행해 모바일 제스처 유실 방지
-      const finalizePromise = finalizeAndSaveOnce(mp3Blob, 'mp3', customTitle, startedAtCopy);
+      const finalizePromise = finalizeAndSaveOnce(mp3Blob, 'mp3', customTitle, startedAtCopy, elapsedSec);
 
       if (closingCtx) {
         try { await closingCtx.close(); } catch (_) {}
@@ -394,7 +721,7 @@
         fallbackChunks = [];
         cleanupStreamAndWakeLock();
         syncRecorderUI(true);
-        await finalizeAndSaveOnce(webmBlob, 'webm', customTitle, startedAtCopy);
+        await finalizeAndSaveOnce(webmBlob, 'webm', customTitle, startedAtCopy, elapsedSec);
       };
       if (rec.state !== 'inactive') {
         try { rec.stop(); } catch (_) {}
@@ -467,7 +794,7 @@
 
     if (typeof window.closeAllHeaders === 'function') window.closeAllHeaders();
 
-    configureGeminiLinkElement();
+    configureGeminiLinkElement(document.getElementById('btnOpenGeminiApp'));
     overlay.classList.remove('hidden');
     document.body.style.overflow = 'hidden';
 
@@ -476,9 +803,28 @@
     }
 
     syncRecorderUI(Boolean(lastFinishedItem));
+    await loadHistory();
+  }
+
+  async function flushExpandedCardAutoSave() {
+    if (!expandedMeetingId) return;
+    const card = document.querySelector(`.recorder-history-card[data-meeting-id="${CSS.escape(String(expandedMeetingId))}"]`);
+    if (!card) return;
+    const item = historyItems.find((it) => String(it.meeting_id) === String(expandedMeetingId));
+    if (!item) return;
+
+    const titleInput = card.querySelector('.recorder-detail-title-input');
+    const textarea = card.querySelector('.recorder-detail-textarea');
+    const nextTitle = titleInput ? titleInput.value.trim() : item.title;
+    const nextTranscript = textarea ? textarea.value : item.transcript;
+
+    if (nextTitle !== (item.title || '') || nextTranscript !== (item.transcript || '')) {
+      await saveHistoryItemChanges(expandedMeetingId, nextTitle, nextTranscript, null);
+    }
   }
 
   function closeModal() {
+    flushExpandedCardAutoSave();
     const overlay = document.getElementById('meetingModalOverlay');
     if (overlay) overlay.classList.add('hidden');
 
@@ -495,9 +841,110 @@
     }
   }
 
+  function bindHistoryListEvents() {
+    const listEl = document.getElementById('recorderHistoryList');
+    if (!listEl) return;
+
+    listEl.addEventListener('click', async (e) => {
+      const actionEl = e.target.closest('[data-action]');
+      if (!actionEl) return;
+
+      const card = actionEl.closest('.recorder-history-card');
+      if (!card) return;
+      const meetingId = card.getAttribute('data-meeting-id');
+      if (!meetingId) return;
+
+      const action = actionEl.getAttribute('data-action');
+
+      if (action === 'toggle-expand') {
+        await flushExpandedCardAutoSave();
+        expandedMeetingId = String(expandedMeetingId) === String(meetingId) ? null : meetingId;
+        renderHistoryList();
+        return;
+      }
+
+      const titleInput = card.querySelector('.recorder-detail-title-input');
+      const textarea = card.querySelector('.recorder-detail-textarea');
+      const feedbackEl = card.querySelector('.recorder-save-feedback');
+
+      if (action === 'open-gemini-item') {
+        const itemTitle = titleInput ? titleInput.value.trim() : '';
+        const prompt = buildGeminiPrompt(itemTitle);
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          navigator.clipboard.writeText(prompt).catch(() => {});
+        } else {
+          copyTextSyncFallback(prompt);
+        }
+        return;
+      }
+
+      if (action === 'paste-transcript') {
+        if (!textarea) return;
+        if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+          try {
+            const clipText = await navigator.clipboard.readText();
+            if (clipText && clipText.trim()) {
+              textarea.value = textarea.value.trim()
+                ? `${textarea.value.trim()}\n\n${clipText.trim()}`
+                : clipText.trim();
+              await saveHistoryItemChanges(meetingId, titleInput ? titleInput.value : '', textarea.value, feedbackEl);
+              return;
+            }
+          } catch (_) {}
+        }
+        textarea.focus();
+        alert('아래 입력칸을 길게 눌러 [붙여넣기]를 선택해 주세요. 붙여넣으면 자동으로 저장됩니다.');
+        return;
+      }
+
+      if (action === 'copy-transcript') {
+        if (!textarea || !textarea.value.trim()) {
+          alert('복사할 녹취록 내용이 없습니다.');
+          return;
+        }
+        await copyTextToClipboard(textarea.value);
+        if (feedbackEl) {
+          feedbackEl.textContent = '복사됨';
+          setTimeout(() => {
+            if (feedbackEl.textContent === '복사됨') feedbackEl.textContent = '';
+          }, 2000);
+        }
+        return;
+      }
+
+      if (action === 'save-item') {
+        await saveHistoryItemChanges(
+          meetingId,
+          titleInput ? titleInput.value : '',
+          textarea ? textarea.value : '',
+          feedbackEl
+        );
+        return;
+      }
+
+      if (action === 'delete-item') {
+        await deleteHistoryItem(meetingId);
+      }
+    });
+
+    // 입력창에 직접 길게 눌러 붙여넣기 했을 때도 즉시 자동 저장
+    listEl.addEventListener('paste', (e) => {
+      const textarea = e.target.closest('.recorder-detail-textarea');
+      if (!textarea) return;
+      const card = textarea.closest('.recorder-history-card');
+      if (!card) return;
+      const meetingId = card.getAttribute('data-meeting-id');
+      const titleInput = card.querySelector('.recorder-detail-title-input');
+      const feedbackEl = card.querySelector('.recorder-save-feedback');
+      setTimeout(() => {
+        saveHistoryItemChanges(meetingId, titleInput ? titleInput.value : '', textarea.value, feedbackEl);
+      }, 150);
+    });
+  }
+
   function initRecorderEvents() {
     cleanupLegacyLocalDatabases();
-    configureGeminiLinkElement();
+    configureGeminiLinkElement(document.getElementById('btnOpenGeminiApp'));
 
     const overlay = document.getElementById('meetingModalOverlay');
     if (!overlay) return;
@@ -509,12 +956,18 @@
 
     document.getElementById('btnMeetingToggleRecord')?.addEventListener('click', toggleRecording);
 
-    // [제미나이 앱 열기] 클릭 시: 파일 다운로드 없이 클립보드만 다시 보장하고 기본 링크(Gemini 앱 인텐트)가 즉시 실행되도록 유지
     document.getElementById('btnOpenGeminiApp')?.addEventListener('click', () => {
       if (lastFinishedItem && lastFinishedItem.promptText && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
         navigator.clipboard.writeText(lastFinishedItem.promptText).catch(() => {});
       }
     });
+
+    document.getElementById('recorderHistorySearch')?.addEventListener('input', (e) => {
+      currentSearchKeyword = e.target.value || '';
+      renderHistoryList();
+    });
+
+    bindHistoryListEvents();
 
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && isRecording) {

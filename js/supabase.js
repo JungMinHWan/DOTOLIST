@@ -1911,6 +1911,34 @@ const api = {
     }
   },
 
+  async createCompletedMeeting({ title, meetingDate, durationSeconds, fileName, transcript }) {
+    try {
+      const nowIso = new Date().toISOString();
+      const d = new Date();
+      const localDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const { data, error } = await supabaseClient
+        .from('meetings')
+        .insert({
+          title: title || '회의 기록',
+          meeting_date: meetingDate || localDate,
+          status: 'completed',
+          last_heartbeat_at: nowIso,
+          duration_seconds: Math.max(0, Math.floor(durationSeconds || 0)),
+          transcript: transcript || '',
+          segments: [],
+          memo: fileName || '',
+          updated_at: nowIso
+        })
+        .select()
+        .single();
+      if (error) throw error;
+      return { success: true, data };
+    } catch (e) {
+      console.error('createCompletedMeeting error:', e);
+      return { success: false, error: e.message };
+    }
+  },
+
   async createMeeting({ title, meetingDate, deviceId, deviceLabel }) {
     try {
       const nowIso = new Date().toISOString();

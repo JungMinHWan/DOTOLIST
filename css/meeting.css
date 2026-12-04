@@ -1,4 +1,4 @@
-/* === GROW QUEST 다운로드 전용 초심플 녹음기 스타일 === */
+/* === GROW QUEST 음성 녹음 및 녹취록 히스토리 스타일 === */
 .meeting-modal-overlay {
   position: fixed;
   inset: 0;
@@ -9,7 +9,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: 14px;
 }
 
 .meeting-modal-overlay.hidden {
@@ -20,7 +20,8 @@
   background: var(--card-bg, #ffffff);
   color: var(--text-main, #191f28);
   width: 100%;
-  max-width: 380px;
+  max-width: 460px;
+  max-height: calc(100dvh - 28px);
   border-radius: 20px;
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.22);
   border: 1px solid var(--border-color, #ececee);
@@ -30,11 +31,13 @@
 }
 
 .meeting-modal-header {
+  flex-shrink: 0;
   display: flex;
   justify-content: space-between;
   align-items: center;
   padding: 15px 18px 12px;
   border-bottom: 1px solid var(--border-color, #ececee);
+  background: var(--card-bg, #ffffff);
 }
 
 .meeting-modal-title {
@@ -63,10 +66,12 @@
 }
 
 .meeting-body {
-  padding: 16px 18px 18px;
+  padding: 14px 16px 18px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .recorder-title-input {
@@ -92,15 +97,15 @@
   background: var(--bg-color, #f7f7f8);
   border: 1px solid var(--border-color, #ececee);
   border-radius: 16px;
-  padding: 22px 16px 18px;
+  padding: 18px 15px 15px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
 }
 
 .recorder-timer {
-  font-size: 38px;
+  font-size: 34px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.5px;
@@ -135,7 +140,7 @@
 
 .meeting-main-record-btn {
   width: 100%;
-  padding: 14px 16px;
+  padding: 13px 16px;
   border-radius: 12px;
   border: none;
   background: var(--theme-primary, #1e40af);
@@ -177,7 +182,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 12px 14px;
+  padding: 11px 14px;
   border-radius: 10px;
   border: 1px solid var(--theme-primary, #1e40af);
   background: var(--theme-light-bg, #e8edfb);
@@ -193,27 +198,6 @@
   filter: brightness(0.96);
 }
 
-.recorder-download-sub-btn {
-  flex: 1;
-  padding: 11px 10px;
-  border-radius: 10px;
-  border: 1px solid #cbd5e1;
-  background: #ffffff;
-  color: #334155;
-  font-size: 13px;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.recorder-download-sub-btn:hover:not(:disabled) {
-  background: #f1f5f9;
-}
-
-.recorder-download-sub-btn:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
 .recorder-status-hint {
   font-size: 12px;
   font-weight: 600;
@@ -224,4 +208,277 @@
 
 .recorder-status-hint.hidden {
   display: none !important;
+}
+
+/* === 녹음 히스토리 및 녹취록 영역 === */
+.recorder-history-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-color, #ececee);
+}
+
+.recorder-history-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.recorder-history-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--text-main, #191f28);
+  white-space: nowrap;
+}
+
+.recorder-history-count {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: var(--theme-light-bg, #e8edfb);
+  color: var(--theme-primary-dark, #16308a);
+}
+
+.recorder-history-search {
+  flex: 1;
+  max-width: 190px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-color, #ececee);
+  background: var(--bg-color, #f7f7f8);
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--text-main, #191f28);
+  font-family: inherit;
+  outline: none;
+}
+
+.recorder-history-search:focus {
+  border-color: var(--theme-primary, #1e40af);
+  background: #ffffff;
+}
+
+.recorder-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.recorder-history-empty {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: #94a3b8;
+  background: var(--bg-color, #f7f7f8);
+  border-radius: 12px;
+}
+
+.recorder-history-card {
+  border: 1px solid var(--border-color, #e5e7eb);
+  border-radius: 12px;
+  background: #ffffff;
+  overflow: hidden;
+  transition: border-color 0.15s ease;
+}
+
+.recorder-history-card.is-expanded {
+  border-color: var(--theme-primary, #1e40af);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+}
+
+.recorder-history-summary {
+  width: 100%;
+  background: transparent;
+  border: none;
+  padding: 11px 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.recorder-history-summary:hover {
+  background: #f8fafc;
+}
+
+.recorder-history-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.recorder-history-item-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-main, #191f28);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.recorder-history-item-meta {
+  font-size: 11.5px;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.recorder-history-badge {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+.recorder-history-badge.has-transcript {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.recorder-history-detail {
+  padding: 10px 13px 13px;
+  border-top: 1px solid #f1f5f9;
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.recorder-detail-top-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.recorder-detail-title-input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-main, #191f28);
+  font-family: inherit;
+  outline: none;
+}
+
+.recorder-detail-title-input:focus {
+  border-color: var(--theme-primary, #1e40af);
+}
+
+.recorder-detail-gemini-link {
+  flex-shrink: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--theme-primary, #1e40af);
+  background: var(--theme-light-bg, #e8edfb);
+  color: var(--theme-primary-dark, #16308a);
+  font-size: 12px;
+  font-weight: 800;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.recorder-detail-file-info {
+  font-size: 11.5px;
+  color: #64748b;
+  word-break: break-all;
+}
+
+.recorder-detail-textarea {
+  width: 100%;
+  min-height: 150px;
+  max-height: 300px;
+  resize: vertical;
+  padding: 10px 11px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #ffffff;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text-main, #191f28);
+  font-family: inherit;
+  outline: none;
+}
+
+.recorder-detail-textarea:focus {
+  border-color: var(--theme-primary, #1e40af);
+}
+
+.recorder-detail-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.recorder-detail-left-btns,
+.recorder-detail-right-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.recorder-mini-btn {
+  padding: 7px 11px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.recorder-mini-btn:hover {
+  background: #f1f5f9;
+}
+
+.recorder-mini-btn.primary {
+  border-color: var(--theme-primary, #1e40af);
+  background: var(--theme-primary, #1e40af);
+  color: #ffffff;
+}
+
+.recorder-mini-btn.primary:hover {
+  background: var(--theme-primary-dark, #16308a);
+}
+
+.recorder-mini-btn.paste {
+  border-color: var(--theme-primary, #1e40af);
+  background: var(--theme-light-bg, #e8edfb);
+  color: var(--theme-primary-dark, #16308a);
+}
+
+.recorder-mini-btn.danger {
+  border-color: #fecaca;
+  background: #fff5f5;
+  color: #dc2626;
+}
+
+.recorder-mini-btn.danger:hover {
+  background: #fee2e2;
+}
+
+.recorder-save-feedback {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #166534;
 }
