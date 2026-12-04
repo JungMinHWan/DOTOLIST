@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="./css/english.css?v=1.0">
   <link rel="stylesheet" href="./css/ai_lexicon.css?v=1.3">
   <link rel="stylesheet" href="./css/report.css?v=1.6">
-  <link rel="stylesheet" href="./css/meeting.css?v=1.1">
+  <link rel="stylesheet" href="./css/meeting.css?v=2.0">
   <link rel="manifest" href="./manifest.json">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
@@ -755,46 +755,35 @@
       });
     }
   </script>
-  <!-- Meeting STT Recorder Modal (메모 아이콘 길게 누르기 - 심플형) -->
+  <!-- Local Voice Recorder Modal (메모 아이콘 길게 누르기 - 순수 로컬 녹음기) -->
   <div class="meeting-modal-overlay hidden" id="meetingModalOverlay">
     <div class="meeting-modal">
       <div class="meeting-modal-header">
-        <div class="meeting-tabs">
-          <button type="button" class="meeting-tab active" id="tabMeetingCurrent">회의록</button>
-          <button type="button" class="meeting-tab" id="tabMeetingHistory">지난 기록</button>
-        </div>
+        <span class="meeting-modal-title">음성 녹음</span>
         <button type="button" class="meeting-close-btn" id="meetingModalClose" title="닫기">×</button>
       </div>
 
-      <!-- 다른 기기에서 기록 중일 때만 나타나는 중복 방지 안내 -->
-      <div class="meeting-remote-banner hidden" id="meetingRemoteLockBanner">
-        <span class="meeting-remote-text" id="meetingRemoteLockText">다른 기기에서 기록 중</span>
-        <button type="button" class="meeting-remote-btn" id="btnForceStartHere">여기서 새로 시작</button>
-      </div>
-
       <div class="meeting-body">
-        <!-- 현재 회의 화면 -->
-        <div class="meeting-section" id="meetingCurrentSection">
-          <div class="meeting-title-row">
-            <input type="text" id="meetingTitleInput" class="meeting-title-input" placeholder="회의 제목">
-            <button type="button" class="meeting-new-btn" id="btnMeetingNewSession">새로 쓰기</button>
+        <!-- 상단 심플 녹음 컨트롤 박 -->
+        <div class="recorder-hero-box">
+          <div class="recorder-timer" id="recorderTimerText">00:00</div>
+          <div class="recorder-level-track" title="마이크 입력 감도">
+            <div class="recorder-level-fill" id="recorderLevelFill"></div>
           </div>
-
-          <textarea id="meetingTranscriptArea" class="meeting-transcript-area" placeholder="기록 시작을 누르면 대화 내용이 자동으로 적힙니다."></textarea>
-
-          <div class="meeting-bottom-bar">
-            <button type="button" class="meeting-main-record-btn" id="btnMeetingToggleRecord">기록 시작</button>
-            <button type="button" class="meeting-copy-simple-btn" id="btnCopyMeetingRaw">복사</button>
-          </div>
-          <div class="meeting-subtle-status" id="meetingLiveStatusText"></div>
+          <button type="button" class="meeting-main-record-btn" id="btnMeetingToggleRecord">녹음 시작</button>
+          <label class="recorder-auto-dl-label">
+            <input type="checkbox" id="chkAutoDownloadAudio" checked>
+            <span>녹음 종료 시 기기에 파일 바로 다운로드</span>
+          </label>
         </div>
 
-        <!-- 지난 회의 검색 및 목록 화면 -->
-        <div class="meeting-section hidden" id="meetingHistorySection">
-          <input type="text" id="meetingSearchInput" class="meeting-search-input" placeholder="지난 회의 검색...">
-          <div class="meeting-history-list" id="meetingHistoryList">
-            <div class="meeting-empty-msg">저장된 기록이 없습니다.</div>
-          </div>
+        <!-- 저장된 로컬 녹음 파일 목록 -->
+        <div class="recorder-list-header">
+          <span>저장된 녹음 목록</span>
+          <span class="recorder-list-count" id="recorderListCount">0개</span>
+        </div>
+        <div class="meeting-history-list" id="recorderFileList">
+          <div class="meeting-empty-msg">저장된 녹음 파일이 없습니다.</div>
         </div>
       </div>
     </div>
@@ -1809,7 +1798,7 @@
   <script src="./js/supabase.js?v=6.7"></script>
   <script src="./js/ai_lexicon_v2.js?v=3.8"></script>
   <script src="./js/app.js?v=7.6"></script>
-  <script src="./js/meeting.js?v=1.2"></script>
+  <script src="./js/meeting.js?v=2.0"></script>
   <script src="./js/report.js?v=1.7"></script>
   <script src="./js/tetris.js?v=2.1"></script>
   <script src="./js/nap.js?v=1.2"></script>
