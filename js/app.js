@@ -2885,6 +2885,14 @@ function renderBookList() {
                 <polyline points="6 9 12 15 18 9"></polyline>
               </svg>
             </button>
+            <button type="button" class="book-order-btn book-item-del-btn"
+                    title="독서 기록 삭제"
+                    onclick="deleteBookFromList('${b.book_id}', event)">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="3 6 5 6 21 6"></polyline>
+                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+              </svg>
+            </button>
           </div>
         </div>
       </div>
@@ -2977,6 +2985,30 @@ async function saveBookNotesRealtime() {
     updateBookSaveIndicator('error');
   }
 }
+
+async function deleteBookFromList(bookId, event) {
+  if (event) {
+    event.stopPropagation();
+    event.preventDefault();
+  }
+  const target = currentBooks.find(b => b.book_id === bookId);
+  if (!target) return;
+  if (!confirm(`'${target.title}' 독서 기록을 삭제하시겠습니까?`)) return;
+
+  const res = await api.deleteBook(bookId);
+  if (res && res.success) {
+    try {
+      localStorage.removeItem(`book_draft_${bookId}`);
+    } catch (_) {}
+    if (selectedBook && selectedBook.book_id === bookId) {
+      selectedBook = null;
+    }
+    await loadBooks();
+  } else {
+    alert('독서 기록 삭제에 실패했습니다.');
+  }
+}
+window.deleteBookFromList = deleteBookFromList;
 
 async function deleteBook() {
   if (!selectedBook) return;

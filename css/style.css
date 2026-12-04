@@ -1243,6 +1243,13 @@ body {
   background: transparent;
   box-shadow: none;
 }
+.book-order-btn.book-item-del-btn {
+  color: #ef4444;
+}
+.book-order-btn.book-item-del-btn:hover {
+  background: #ef4444;
+  color: #ffffff;
+}
 
 /* 독서 노트 에디터 스타일 */
 .book-notes-status-row {
