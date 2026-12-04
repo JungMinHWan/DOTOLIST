@@ -1,4 +1,4 @@
-const CACHE_NAME = 'todo-list-cache-v52';
+const CACHE_NAME = 'todo-list-cache-v53';
 
 // 설치 단계: 대기 없이 즉시 활성화
 self.addEventListener('install', (event) => {

@@ -125,26 +125,16 @@
     }
   }
 
-  // [제미나이로 보내기] 전용 함수: 클릭 제스처를 소모하는 다른 작업 없이 첫 줄에서 곧바로 시스템 공유 시트만 호출
+  // [제미나이로 보내기] 전용 함수: 안드로이드 크롬 보안 필터(한글/비영문 파일명 시 Permission denied 발생)를 통과하도록 항상 순수 영문·숫자 파일명(asciiShareFile)으로 공유 시트 호출
   async function handleShareButtonClick() {
-    if (!lastFinishedItem) return;
+    if (!lastFinishedItem || !lastFinishedItem.asciiShareFile) return;
 
     if (typeof navigator.share !== 'function') {
       setStatusHint('이 브라우저는 앱 바로 공유를 지원하지 않습니다. 옆의 [파일 저장]을 이용해 주세요.');
       return;
     }
 
-    // 한글 파일명이 일부 브라우저 공유 캐시에서 거부될 경우를 대비해 안전한 공유 파일 객체 준비
-    let shareFile = lastFinishedItem.shareFile;
-    if (typeof navigator.canShare === 'function') {
-      if (!navigator.canShare({ files: [shareFile] })) {
-        shareFile = lastFinishedItem.asciiShareFile;
-      }
-      if (!navigator.canShare({ files: [shareFile] })) {
-        setStatusHint('현재 기기 브라우저에서는 오디오 파일 직접 공유가 지원되지 않습니다.');
-        return;
-      }
-    }
+    const shareFile = lastFinishedItem.asciiShareFile;
 
     try {
       await navigator.share({
@@ -152,7 +142,6 @@
       });
     } catch (err) {
       if (err && err.name === 'AbortError') {
-        // 사용자가 공유 시트를 닫은 경우 아무 동작 안 함
         return;
       }
       setStatusHint(`공유 창을 열지 못했습니다 (${err.message || '권한 제한'}).`);
