@@ -1,12 +1,14 @@
 /**
- * GROW QUEST — 제미나이 앱 공유 연동 로컬 음성 녹음기 (meeting.js)
+ * GROW QUEST — 제미나이 앱 직결 로컬 음성 녹음기 (meeting.js)
  *
- * 수정된 핵심 사항:
- * 1. 이전 버전에서 클립보드 복사(execCommand)가 브라우저의 클릭 제스처 권한을 소모해 버려서
- *    navigator.share(공유 창)가 차단되고 파일 다운로드로 넘어가던 버그를 완벽 수정:
- *    - [녹음 종료] 클릭 시: 마이크 해제 + MP3 생성 + 요청 문구 클립보드 자동 복사 완료 (자동 다운로드 안 함)
- *    - [제미나이로 보내기] 클릭 시: 첫 줄에서 순수하게 navigator.share({ files })만 호출하여 갤럭시 공유 창 즉시 실행 (절대 중복 다운로드하지 않음)
- * 2. [파일 저장] 버튼은 1회 저장 후 '저장됨'으로 비활성화하여 중복 다운로드 원천 방지
+ * 동작 흐름:
+ * 1. 서버 업로드 0원 / 앱 내부 DB 중복 저장 0건 (오직 휴대폰 다운로드 폴더에 MP3 1회만 저장)
+ * 2. [녹음 종료] 클릭 시 즉시:
+ *    - 표준 MP3 파일 1회 자동 다운로드 (재다운로드 절대 없음)
+ *    - 회의록·녹취록 작성 요청 문구 클립보드 자동 복사
+ * 3. [제미나이 앱 열기] 클릭 시:
+ *    - 권한 오류가 발생하는 브라우저 공유 창(navigator.share)을 쓰지 않고,
+ *      안드로이드 앱 인텐트(com.google.android.apps.bard)로 갤럭시에 설치된 Gemini 앱을 직접 실행
  */
 
 (function () {
@@ -26,8 +28,16 @@
   let fallbackRecorder = null;
   let fallbackChunks = [];
 
-  // 방금 완료한 녹음 파일 (창을 닫거나 새 녹음 시작 시 즉시 메모리 해제)
+  // 방금 완료한 녹음 메타데이터 (창을 닫거나 새 녹음 시작 시 즉시 해제)
   let lastFinishedItem = null;
+
+  const GEMINI_WEB_URL = 'https://gemini.google.com/app';
+  const GEMINI_ANDROID_INTENT_URL =
+    'intent://gemini.google.com/app#Intent;scheme=https;package=com.google.android.apps.bard;S.browser_fallback_url=https%3A%2F%2Fgemini.google.com%2Fapp;end';
+
+  function isAndroidDevice() {
+    return /Android/i.test(navigator.userAgent || '');
+  }
 
   function cleanupLegacyLocalDatabases() {
     if (!window.indexedDB || typeof indexedDB.deleteDatabase !== 'function') return;
@@ -89,13 +99,7 @@
     );
   }
 
-  async function copyTextToClipboard(text) {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      try {
-        await navigator.clipboard.writeText(text);
-        return true;
-      } catch (_) {}
-    }
+  function copyTextSyncFallback(text) {
     try {
       const ta = document.createElement('textarea');
       ta.value = text;
@@ -113,6 +117,17 @@
     }
   }
 
+  async function copyTextToClipboard(text) {
+    const syncCopied = copyTextSyncFallback(text);
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_) {}
+    }
+    return syncCopied;
+  }
+
   function setStatusHint(msg) {
     const el = document.getElementById('recorderStatusHint');
     if (!el) return;
@@ -125,26 +140,15 @@
     }
   }
 
-  // [제미나이로 보내기] 전용 함수: 안드로이드 크롬 보안 필터(한글/비영문 파일명 시 Permission denied 발생)를 통과하도록 항상 순수 영문·숫자 파일명(asciiShareFile)으로 공유 시트 호출
-  async function handleShareButtonClick() {
-    if (!lastFinishedItem || !lastFinishedItem.asciiShareFile) return;
-
-    if (typeof navigator.share !== 'function') {
-      setStatusHint('이 브라우저는 앱 바로 공유를 지원하지 않습니다. 옆의 [파일 저장]을 이용해 주세요.');
-      return;
-    }
-
-    const shareFile = lastFinishedItem.asciiShareFile;
-
-    try {
-      await navigator.share({
-        files: [shareFile]
-      });
-    } catch (err) {
-      if (err && err.name === 'AbortError') {
-        return;
-      }
-      setStatusHint(`공유 창을 열지 못했습니다 (${err.message || '권한 제한'}).`);
+  function configureGeminiLinkElement() {
+    const linkEl = document.getElementById('btnOpenGeminiApp');
+    if (!linkEl) return;
+    if (isAndroidDevice()) {
+      linkEl.setAttribute('href', GEMINI_ANDROID_INTENT_URL);
+      linkEl.removeAttribute('target');
+    } else {
+      linkEl.setAttribute('href', GEMINI_WEB_URL);
+      linkEl.setAttribute('target', '_blank');
     }
   }
 
@@ -168,7 +172,7 @@
     }
   }
 
-  function triggerFileDownload(blob, fileName) {
+  function triggerFileDownloadOnce(blob, fileName) {
     if (!blob) return;
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -177,7 +181,7 @@
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    setTimeout(() => URL.revokeObjectURL(url), 15000);
   }
 
   function floatTo16BitPCM(float32Array) {
@@ -203,14 +207,10 @@
 
   function updateDoneRowVisibility() {
     const row = document.getElementById('recorderDoneRow');
-    const dlBtn = document.getElementById('btnDownloadRecordingFile');
     if (!row) return;
     if (!isRecording && lastFinishedItem) {
+      configureGeminiLinkElement();
       row.classList.remove('hidden');
-      if (dlBtn) {
-        dlBtn.disabled = Boolean(lastFinishedItem.downloaded);
-        dlBtn.textContent = lastFinishedItem.downloaded ? '저장됨' : '파일 저장';
-      }
     } else {
       row.classList.add('hidden');
     }
@@ -297,34 +297,31 @@
     syncRecorderUI();
   }
 
-  async function finalizeFinishedAudio(blob, mimeType, ext, customTitle, startedAtMs) {
+  async function finalizeAndSaveOnce(blob, ext, customTitle, startedAtMs) {
     if (!blob || blob.size <= 500) return;
 
     const startedDate = new Date(startedAtMs);
     const fileName = buildDownloadFileName(customTitle, startedDate, ext);
-    const asciiName = `meeting_${buildTimeStamp(startedDate)}.${ext}`;
+    const promptText = buildGeminiPrompt(customTitle);
 
-    const shareFile = new File([blob], fileName, { type: mimeType });
-    const asciiShareFile = new File([blob], asciiName, { type: mimeType });
+    // [녹음 종료] 클릭 제스처 안에서 즉시 1회만 다운로드 실행 (중복 다운로드 원천 차단)
+    triggerFileDownloadOnce(blob, fileName);
 
     lastFinishedItem = {
-      blob,
-      shareFile,
-      asciiShareFile,
       fileName,
       customTitle,
-      downloaded: false
+      promptText
     };
 
     const titleInput = document.getElementById('recorderTitleInput');
     if (titleInput) titleInput.value = '';
 
-    // [녹음 종료] 시점에만 프롬프트를 미리 복사해 두어, 다음 [제미나이로 보내기] 터치 시 제스처 충돌이 일어나지 않게 분리
-    const promptText = buildGeminiPrompt(customTitle);
-    await copyTextToClipboard(promptText);
-
     updateDoneRowVisibility();
-    setStatusHint('녹취록 요청 문구가 자동 복사되었습니다. 아래 [제미나이로 보내기]를 눌러 Gemini 앱을 선택하세요.');
+    setStatusHint(
+      `저장 완료 (${fileName}) · 요청 문구도 복사되었습니다. [제미나이 앱 열기] 후 + -> 파일 -> 좌측 상단 메뉴(≡) -> 다운로드에서 파일을 고르고 붙여넣기 하세요.`
+    );
+
+    await copyTextToClipboard(promptText);
   }
 
   async function stopRecording() {
@@ -372,14 +369,20 @@
         try { silentGainNode.disconnect(); } catch (_) {}
         silentGainNode = null;
       }
-      if (audioCtx) {
-        try { await audioCtx.close(); } catch (_) {}
-        audioCtx = null;
-      }
+
+      const closingCtx = audioCtx;
+      audioCtx = null;
 
       cleanupStreamAndWakeLock();
       syncRecorderUI(true);
-      await finalizeFinishedAudio(mp3Blob, 'audio/mpeg', 'mp3', customTitle, startedAtCopy);
+
+      // await 전에 먼저 동기적으로 파일 1회 다운로드 + 클립보드 복사를 수행해 모바일 제스처 유실 방지
+      const finalizePromise = finalizeAndSaveOnce(mp3Blob, 'mp3', customTitle, startedAtCopy);
+
+      if (closingCtx) {
+        try { await closingCtx.close(); } catch (_) {}
+      }
+      await finalizePromise;
       return;
     }
 
@@ -391,7 +394,7 @@
         fallbackChunks = [];
         cleanupStreamAndWakeLock();
         syncRecorderUI(true);
-        await finalizeFinishedAudio(webmBlob, 'audio/webm', 'webm', customTitle, startedAtCopy);
+        await finalizeAndSaveOnce(webmBlob, 'webm', customTitle, startedAtCopy);
       };
       if (rec.state !== 'inactive') {
         try { rec.stop(); } catch (_) {}
@@ -444,9 +447,8 @@
       if (fillEl) fillEl.classList.add('is-recording');
     } else {
       if (btn) {
-        btn.textContent = '새 녹음 시작';
+        btn.textContent = lastFinishedItem ? '새 녹음 시작' : '녹음 시작';
         btn.classList.remove('is-recording');
-        if (!lastFinishedItem) btn.textContent = '녹음 시작';
       }
       if (timerEl) {
         timerEl.classList.remove('is-recording');
@@ -465,6 +467,7 @@
 
     if (typeof window.closeAllHeaders === 'function') window.closeAllHeaders();
 
+    configureGeminiLinkElement();
     overlay.classList.remove('hidden');
     document.body.style.overflow = 'hidden';
 
@@ -494,6 +497,7 @@
 
   function initRecorderEvents() {
     cleanupLegacyLocalDatabases();
+    configureGeminiLinkElement();
 
     const overlay = document.getElementById('meetingModalOverlay');
     if (!overlay) return;
@@ -505,15 +509,11 @@
 
     document.getElementById('btnMeetingToggleRecord')?.addEventListener('click', toggleRecording);
 
-    document.getElementById('btnShareRecordingAI')?.addEventListener('click', handleShareButtonClick);
-
-    document.getElementById('btnDownloadRecordingFile')?.addEventListener('click', async () => {
-      if (!lastFinishedItem || lastFinishedItem.downloaded) return;
-      lastFinishedItem.downloaded = true;
-      updateDoneRowVisibility();
-      await copyTextToClipboard(buildGeminiPrompt(lastFinishedItem.customTitle));
-      triggerFileDownload(lastFinishedItem.blob, lastFinishedItem.fileName);
-      setStatusHint(`다운로드 폴더에 저장되었습니다: ${lastFinishedItem.fileName}`);
+    // [제미나이 앱 열기] 클릭 시: 파일 다운로드 없이 클립보드만 다시 보장하고 기본 링크(Gemini 앱 인텐트)가 즉시 실행되도록 유지
+    document.getElementById('btnOpenGeminiApp')?.addEventListener('click', () => {
+      if (lastFinishedItem && lastFinishedItem.promptText && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(lastFinishedItem.promptText).catch(() => {});
+      }
     });
 
     document.addEventListener('visibilitychange', () => {
