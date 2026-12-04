@@ -158,3 +158,47 @@
 .meeting-main-record-btn.is-recording:hover {
   background: #b91c1c;
 }
+
+.recorder-done-row {
+  width: 100%;
+  display: flex;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid #e2e8f0;
+}
+
+.recorder-done-row.hidden {
+  display: none !important;
+}
+
+.recorder-share-ai-btn {
+  flex: 2;
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--theme-primary, #1e40af);
+  background: var(--theme-light-bg, #e8edfb);
+  color: var(--theme-primary-dark, #16308a);
+  font-size: 13.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.recorder-share-ai-btn:hover {
+  filter: brightness(0.96);
+}
+
+.recorder-download-sub-btn {
+  flex: 1;
+  padding: 11px 10px;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.recorder-download-sub-btn:hover {
+  background: #f1f5f9;
+}
