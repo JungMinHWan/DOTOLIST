@@ -595,10 +595,20 @@ const api = {
       if (d.error) throw d.error;
       if (n.error) throw n.error;
 
+      const kwLower = String(keyword).toLowerCase();
+      const filteredDiaries = (d.data || []).filter(row => {
+        const raw = String(row.content || '');
+        if (!/<[a-z][\s\S]*>/i.test(raw)) return true;
+        const plain = raw
+          .replace(/<img\b[^>]*>/gi, ' ')
+          .replace(/<[^>]+>/g, ' ');
+        return plain.toLowerCase().includes(kwLower);
+      });
+
       return {
         tasks: this._sortTasks(t.data || []),
         memos: m.data || [],
-        diaries: d.data || [],
+        diaries: filteredDiaries,
         news: n.data || []
       };
     } catch (e) {

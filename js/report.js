@@ -1988,6 +1988,7 @@
   let sketchEventsBound = false;
   let sketchSavedInsertRange = null;
   let editingSketchImg = null;
+  let sketchCustomCallback = null;
   let sketchBgImage = null;
   let sketchLogicalW = 720;
   let sketchBgDrawH = 0;
@@ -2416,9 +2417,12 @@
     });
   }
 
-  function openReportSketchModal(existingImg = null) {
-    saveEditorSelection();
-    sketchSavedInsertRange = savedSelectionRange ? savedSelectionRange.cloneRange() : null;
+  function openReportSketchModal(existingImg = null, skipReportSelection = false) {
+    if (!skipReportSelection) {
+      saveEditorSelection();
+      sketchSavedInsertRange = savedSelectionRange ? savedSelectionRange.cloneRange() : null;
+      sketchCustomCallback = null;
+    }
     editingSketchImg = existingImg || null;
     sketchStrokes = [];
     sketchCurrentStroke = null;
@@ -2460,11 +2464,17 @@
     }
   }
 
+  function openCustomSketch(options = {}) {
+    sketchCustomCallback = typeof options.onConfirm === 'function' ? options.onConfirm : null;
+    openReportSketchModal(options.existingImg || null, true);
+  }
+
   function closeReportSketchModal() {
     const overlay = document.getElementById('reportSketchModalOverlay');
     if (overlay) overlay.classList.add('hidden');
     sketchIsDrawing = false;
     sketchCurrentStroke = null;
+    sketchCustomCallback = null;
   }
 
   function confirmInsertReportSketch() {
@@ -2516,7 +2526,13 @@
 
     const dataUrl = outCanvas.toDataURL('image/jpeg', 0.92);
     const targetImgRef = editingSketchImg;
+    const customCb = sketchCustomCallback;
     closeReportSketchModal();
+
+    if (typeof customCb === 'function') {
+      customCb(dataUrl, targetImgRef);
+      return;
+    }
 
     const editor = document.getElementById('reportEditorContent');
     if (targetImgRef && editor && editor.contains(targetImgRef)) {
@@ -3529,6 +3545,7 @@
     openEditor: openReportEditorModal,
     openBookEditor: openBookEditorModal,
     openManualEditor: openManualEditorModal,
+    openCustomSketch: openCustomSketch,
     closeEditor: closeReportEditorModal,
     moveOrder: moveReportOrder,
     loadReports: loadReports,

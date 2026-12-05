@@ -398,10 +398,19 @@ document.addEventListener('DOMContentLoaded', async function() {
   }
   const diarySpenBtn = document.getElementById('openDiarySpenBtn');
   if (diarySpenBtn) {
+    diarySpenBtn.addEventListener('pointerdown', (e) => {
+      saveDiaryCursorSelection();
+      e.preventDefault();
+    });
+    diarySpenBtn.onmousedown = (e) => {
+      saveDiaryCursorSelection();
+      e.preventDefault();
+    };
     diarySpenBtn.onclick = () => {
-      if (window.openSpenNote) window.openSpenNote('diary', currentMetricsDate || selectedDate);
+      openDiaryInlineSketchModal(null);
     };
   }
+  initDiaryRichSketchSupport();
   const newsSpenBtn = document.getElementById('openNewsSpenBtn');
   if (newsSpenBtn) {
     newsSpenBtn.onclick = () => {
@@ -680,7 +689,7 @@ document.addEventListener('DOMContentLoaded', async function() {
       e.stopPropagation();
     }
   };
-  ['bookNotesTextarea', 'bookList', 'goalExecutionList'].forEach(id => {
+  ['bookNotesTextarea', 'diaryInput', 'bookList', 'goalExecutionList'].forEach(id => {
     const el = document.getElementById(id);
     if (el) {
       el.addEventListener('touchmove', preventScrollLeak, { passive: true });
@@ -1950,7 +1959,7 @@ async function refreshAllData() {
   memo.value = ''; memo.placeholder = '로딩 중...';
   
   const diary = document.getElementById('diaryInput');
-  diary.value = ''; diary.placeholder = '로딩 중...';
+  setDiaryEditorContent('', '로딩 중...');
   
   const newsEl = document.getElementById('newsInput');
   newsEl.value = ''; newsEl.placeholder = '로딩 중...';
@@ -1990,8 +1999,7 @@ async function refreshAllData() {
       api.saveDailyDiary(currentMetricsDate, finalDiary);
     }
   }
-  diary.value = finalDiary;
-  diary.placeholder = `${formatDateKorean(currentMetricsDate)} 일기...`;
+  setDiaryEditorContent(finalDiary, `${formatDateKorean(currentMetricsDate)} 일기...`);
   updateBadge('diaryBadge', finalDiary);
 
   const rn = await api.getDailyNews(currentMetricsDate);
@@ -2353,18 +2361,21 @@ async function executeSearch() {
 // 검색어 주변 발췌문 생성 + 키워드 하이라이트
 function makeSearchSnippet(content, kw, radius = 45) {
   if (!content) return '';
-  const lowered = content.toLowerCase();
+  const normalized = /<[a-z][\s\S]*>/i.test(content)
+    ? stripDiaryContentToPlainText(content, true)
+    : content;
+  const lowered = normalized.toLowerCase();
   const idx = lowered.indexOf(kw.toLowerCase());
-  let start = 0, end = content.length;
+  let start = 0, end = normalized.length;
   if (idx >= 0) {
     start = Math.max(0, idx - radius);
-    end = Math.min(content.length, idx + kw.length + radius);
+    end = Math.min(normalized.length, idx + kw.length + radius);
   } else {
-    end = Math.min(content.length, radius * 2);
+    end = Math.min(normalized.length, radius * 2);
   }
   const prefix = start > 0 ? '…' : '';
-  const suffix = end < content.length ? '…' : '';
-  const sliceEscaped = escapeHtml(content.slice(start, end).replace(/\s+/g, ' '));
+  const suffix = end < normalized.length ? '…' : '';
+  const sliceEscaped = escapeHtml(normalized.slice(start, end).replace(/\s+/g, ' '));
   const kwEscaped = escapeHtml(kw);
   const pattern = new RegExp(kwEscaped.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
   const highlighted = sliceEscaped.replace(pattern, m => `<mark class="search-mark">${m}</mark>`);
@@ -2482,7 +2493,7 @@ async function saveMemo() {
 
 async function saveDiary() {
   const btn = document.getElementById('saveDiaryBtn');
-  const content = document.getElementById('diaryInput').value;
+  const content = getDiaryEditorContent();
   const st = document.getElementById('diaryStatus');
   
   btn.disabled = true; btn.innerText = '저장 중...';
@@ -3697,6 +3708,12 @@ function setupStrikethroughShortcut(textarea) {
     
     if (isShortcutPressed) {
       e.preventDefault();
+
+      if (textarea.isContentEditable) {
+        document.execCommand('strikeThrough', false, null);
+        textarea.dispatchEvent(new Event('input'));
+        return;
+      }
       
       let start = textarea.selectionStart;
       let end = textarea.selectionEnd;
@@ -3836,7 +3853,7 @@ function setupAutoSaveEvents() {
 
       if (currentMetricsDate) {
         try {
-          localStorage.setItem(`draft_diary_${currentMetricsDate}`, diaryInput.value);
+          localStorage.setItem(`draft_diary_${currentMetricsDate}`, getDiaryEditorContent());
         } catch (e) {}
       }
 
@@ -4017,10 +4034,215 @@ async function saveMemoRealtime() {
   }
 }
 
+// === 일기장(diaryInput) 본문 인라인 손필기 첨부 헬퍼 ===
+let savedDiarySelectionRange = null;
+let activeDiaryImageEl = null;
+
+function stripDiaryContentToPlainText(raw, includeSketchLabel = false) {
+  if (!raw) return '';
+  const str = String(raw);
+  if (!/<[a-z][\s\S]*>/i.test(str)) return str;
+  const replaced = str
+    .replace(/<img\b[^>]*>/gi, includeSketchLabel ? '\n[손필기 그림]\n' : ' ')
+    .replace(/<\/(p|div|figure|h[1-6]|li)>/gi, '\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, '');
+  const tmp = document.createElement('div');
+  tmp.innerHTML = replaced;
+  return (tmp.textContent || tmp.innerText || '').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function hideDiaryImageContextBar() {
+  if (activeDiaryImageEl) {
+    activeDiaryImageEl.classList.remove('selected-diary-img');
+    activeDiaryImageEl = null;
+  }
+  const bar = document.getElementById('diaryImageContextBar');
+  if (bar) bar.classList.add('hidden');
+}
+
+function setDiaryEditorContent(raw, placeholderText) {
+  const diaryEl = document.getElementById('diaryInput');
+  if (!diaryEl) return;
+  hideDiaryImageContextBar();
+  savedDiarySelectionRange = null;
+
+  if (placeholderText !== undefined) {
+    diaryEl.setAttribute('data-placeholder', placeholderText);
+  }
+
+  if (!raw || !String(raw).trim()) {
+    diaryEl.innerHTML = '';
+    return;
+  }
+
+  const str = String(raw);
+  const hasHtml = /<\/?(p|div|figure|img|br|span|s|strike|del|b|strong|i|em|u)\b/i.test(str);
+  if (hasHtml) {
+    diaryEl.innerHTML = str;
+  } else {
+    const lines = str.split(/\r?\n/);
+    diaryEl.innerHTML = lines.map(line => `<p>${line ? escapeHtml(line) : '<br>'}</p>`).join('');
+  }
+}
+
+function getDiaryEditorContent() {
+  const diaryEl = document.getElementById('diaryInput');
+  if (!diaryEl) return '';
+
+  const hasImg = Boolean(diaryEl.querySelector('img'));
+  const plain = (diaryEl.textContent || '').trim();
+  if (!hasImg && plain.length === 0) {
+    return '';
+  }
+
+  const selectedImg = activeDiaryImageEl;
+  if (selectedImg && diaryEl.contains(selectedImg)) {
+    selectedImg.classList.remove('selected-diary-img');
+  }
+  const html = diaryEl.innerHTML;
+  if (selectedImg && diaryEl.contains(selectedImg)) {
+    selectedImg.classList.add('selected-diary-img');
+  }
+  return html;
+}
+
+function saveDiaryCursorSelection() {
+  const diaryEl = document.getElementById('diaryInput');
+  if (!diaryEl) return;
+  const sel = window.getSelection();
+  if (sel && sel.rangeCount > 0) {
+    const range = sel.getRangeAt(0);
+    if (diaryEl.contains(range.commonAncestorContainer)) {
+      savedDiarySelectionRange = range.cloneRange();
+    }
+  }
+}
+
+function restoreDiaryCursorSelection() {
+  const diaryEl = document.getElementById('diaryInput');
+  if (!diaryEl) return;
+  diaryEl.focus({ preventScroll: true });
+  const sel = window.getSelection();
+  if (savedDiarySelectionRange && diaryEl.contains(savedDiarySelectionRange.commonAncestorContainer) && sel) {
+    try {
+      sel.removeAllRanges();
+      sel.addRange(savedDiarySelectionRange);
+    } catch (_) {}
+  }
+}
+
+function openDiaryInlineSketchModal(targetImg = null) {
+  if (!window.reportStudio || typeof window.reportStudio.openCustomSketch !== 'function') {
+    alert('손필기 모듈을 불러오는 중입니다. 잠시 후 다시 눌러 주세요.');
+    return;
+  }
+
+  const savedRangeSnapshot = savedDiarySelectionRange ? savedDiarySelectionRange.cloneRange() : null;
+
+  window.reportStudio.openCustomSketch({
+    existingImg: targetImg,
+    onConfirm: async (dataUrl, editedImg) => {
+      const diaryEl = document.getElementById('diaryInput');
+      if (!diaryEl) return;
+
+      if (editedImg && diaryEl.contains(editedImg)) {
+        editedImg.src = dataUrl;
+        editedImg.setAttribute('data-handwriting', 'true');
+        if (currentMetricsDate) {
+          try { localStorage.setItem(`draft_diary_${currentMetricsDate}`, getDiaryEditorContent()); } catch (_) {}
+        }
+        await saveDiaryRealtime();
+        return;
+      }
+
+      if (savedRangeSnapshot) {
+        savedDiarySelectionRange = savedRangeSnapshot;
+      }
+      restoreDiaryCursorSelection();
+
+      const html = `<figure class="diary-sketch-figure"><img src="${dataUrl}" data-handwriting="true" alt="일기 손필기" style="width: 100%;"></figure><p><br></p>`;
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0 || !diaryEl.contains(sel.anchorNode)) {
+        diaryEl.insertAdjacentHTML('beforeend', html);
+      } else {
+        document.execCommand('insertHTML', false, html);
+      }
+
+      saveDiaryCursorSelection();
+      if (currentMetricsDate) {
+        try { localStorage.setItem(`draft_diary_${currentMetricsDate}`, getDiaryEditorContent()); } catch (_) {}
+      }
+      await saveDiaryRealtime();
+    }
+  });
+}
+
+function initDiaryRichSketchSupport() {
+  const diaryEl = document.getElementById('diaryInput');
+  const bar = document.getElementById('diaryImageContextBar');
+  if (!diaryEl) return;
+
+  ['keyup', 'mouseup', 'input'].forEach(evt => {
+    diaryEl.addEventListener(evt, saveDiaryCursorSelection);
+  });
+  diaryEl.addEventListener('touchend', () => {
+    setTimeout(saveDiaryCursorSelection, 30);
+  }, { passive: true });
+
+  document.addEventListener('selectionchange', () => {
+    if (document.activeElement !== diaryEl) return;
+    saveDiaryCursorSelection();
+  });
+
+  diaryEl.addEventListener('click', (e) => {
+    const img = e.target.closest('img');
+    if (img && diaryEl.contains(img)) {
+      if (activeDiaryImageEl && activeDiaryImageEl !== img) {
+        activeDiaryImageEl.classList.remove('selected-diary-img');
+      }
+      activeDiaryImageEl = img;
+      img.classList.add('selected-diary-img');
+      if (bar) bar.classList.remove('hidden');
+    } else {
+      hideDiaryImageContextBar();
+    }
+  });
+
+  if (bar) {
+    bar.querySelectorAll('[data-diary-img-action]').forEach(btn => {
+      btn.addEventListener('pointerdown', (e) => e.preventDefault());
+      btn.onclick = async () => {
+        if (!activeDiaryImageEl || !diaryEl.contains(activeDiaryImageEl)) {
+          hideDiaryImageContextBar();
+          return;
+        }
+        const act = btn.getAttribute('data-diary-img-action');
+        if (act === 'w-50') activeDiaryImageEl.style.width = '50%';
+        else if (act === 'w-75') activeDiaryImageEl.style.width = '75%';
+        else if (act === 'w-100') activeDiaryImageEl.style.width = '100%';
+        else if (act === 'edit-sketch') {
+          openDiaryInlineSketchModal(activeDiaryImageEl);
+          return;
+        } else if (act === 'del-img') {
+          const fig = activeDiaryImageEl.closest('.diary-sketch-figure');
+          if (fig) fig.remove();
+          else activeDiaryImageEl.remove();
+          hideDiaryImageContextBar();
+        }
+        if (currentMetricsDate) {
+          try { localStorage.setItem(`draft_diary_${currentMetricsDate}`, getDiaryEditorContent()); } catch (_) {}
+        }
+        await saveDiaryRealtime();
+      };
+    });
+  }
+}
+
 async function saveDiaryRealtime() {
   const diaryInput = document.getElementById('diaryInput');
   if (!diaryInput) return;
-  const content = diaryInput.value;
+  const content = getDiaryEditorContent();
   const statusEl = document.getElementById('diaryStatus');
   if (statusEl) {
     statusEl.innerText = '저장 중...';
@@ -5225,7 +5447,7 @@ function buildSkillMarkdownDocument(startDateStr, endDateStr, options, data) {
 
   if (options.includeDiaries && Array.isArray(data.diaries)) {
     data.diaries.forEach(d => {
-      const clean = (d.content || '').replace(/\u0336/g, '').trim();
+      const clean = stripDiaryContentToPlainText(d.content || '', true).replace(/\u0336/g, '').trim();
       if (clean) {
         const b = ensureDateBucket(d.date);
         if (b) b.diary = clean;

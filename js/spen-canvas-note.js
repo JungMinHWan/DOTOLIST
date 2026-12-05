@@ -975,7 +975,10 @@
       // 2. 일기 뱃지
       const diaryBadge = document.getElementById('diaryBadge');
       const diaryInput = document.getElementById('diaryInput');
-      const hasDiaryText = diaryInput && diaryInput.value && diaryInput.value.trim().length > 0;
+      const hasDiaryText = diaryInput && (
+        (typeof diaryInput.value === 'string' && diaryInput.value.trim().length > 0) ||
+        (diaryInput.isContentEditable && (((diaryInput.textContent || '').trim().length > 0) || Boolean(diaryInput.querySelector('img'))))
+      );
       const hasDiarySpen = checkHasSpenNote('diary', dateKey);
       if (diaryBadge) {
         diaryBadge.style.display = (hasDiaryText || hasDiarySpen) ? 'flex' : 'none';
