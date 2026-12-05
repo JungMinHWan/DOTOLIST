@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Nanum+Pen+Script&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./css/style.css?v=7.0">
+  <link rel="stylesheet" href="./css/style.css?v=7.1">
   <link rel="stylesheet" href="./css/vocab.css?v=1.2">
   <link rel="stylesheet" href="./css/english.css?v=1.0">
   <link rel="stylesheet" href="./css/ai_lexicon.css?v=1.3">
@@ -115,9 +115,20 @@
     </div>
 
     <div class="memo-wrapper" id="memoWrapper">
-      <textarea class="memo-area" id="memoInput" placeholder="이 날의 메모..."></textarea>
+      <div class="memo-area diary-rich-editor" id="memoInput" contenteditable="true" data-placeholder="이 날의 메모..."></div>
+      <div class="diary-img-context-bar hidden" id="memoImageContextBar">
+        <span class="diary-img-context-label">그림 크기</span>
+        <button type="button" class="diary-img-btn" data-note-img-action="w-50">50%</button>
+        <button type="button" class="diary-img-btn" data-note-img-action="w-75">75%</button>
+        <button type="button" class="diary-img-btn" data-note-img-action="w-100">100%</button>
+        <button type="button" class="diary-img-btn accent" data-note-img-action="edit-sketch">필기 덧그리기</button>
+        <button type="button" class="diary-img-btn danger" data-note-img-action="del-img">삭제</button>
+      </div>
       <div class="action-row" style="justify-content: space-between;">
-        <button class="spen-open-btn" id="openMemoSpenBtn" title="S-Pen 손필기 열기">✍️ 손필기 (S-Pen)</button>
+        <button type="button" class="spen-open-btn" id="openMemoSpenBtn" title="글 중간에 손필기 그림 그려서 넣기">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
+          <span>손필기</span>
+        </button>
         <div style="display: flex; align-items: center; gap: 8px;">
           <span class="save-status" id="memoStatus"></span>
           <button class="action-btn" id="saveMemoBtn">메모 저장</button>
@@ -129,11 +140,11 @@
       <div class="memo-area diary-area diary-rich-editor" id="diaryInput" contenteditable="true" data-placeholder="이 날의 일기..."></div>
       <div class="diary-img-context-bar hidden" id="diaryImageContextBar">
         <span class="diary-img-context-label">그림 크기</span>
-        <button type="button" class="diary-img-btn" data-diary-img-action="w-50">50%</button>
-        <button type="button" class="diary-img-btn" data-diary-img-action="w-75">75%</button>
-        <button type="button" class="diary-img-btn" data-diary-img-action="w-100">100%</button>
-        <button type="button" class="diary-img-btn accent" data-diary-img-action="edit-sketch">필기 덧그리기</button>
-        <button type="button" class="diary-img-btn danger" data-diary-img-action="del-img">삭제</button>
+        <button type="button" class="diary-img-btn" data-note-img-action="w-50">50%</button>
+        <button type="button" class="diary-img-btn" data-note-img-action="w-75">75%</button>
+        <button type="button" class="diary-img-btn" data-note-img-action="w-100">100%</button>
+        <button type="button" class="diary-img-btn accent" data-note-img-action="edit-sketch">필기 덧그리기</button>
+        <button type="button" class="diary-img-btn danger" data-note-img-action="del-img">삭제</button>
       </div>
       <div class="action-row" style="justify-content: space-between;">
         <button type="button" class="spen-open-btn" id="openDiarySpenBtn" title="글 중간에 손필기 그림 그려서 넣기">
@@ -148,9 +159,20 @@
     </div>
 
     <div class="memo-wrapper" id="newsWrapper">
-      <textarea class="memo-area news-area" id="newsInput" placeholder="이 날의 신문 스크랩..."></textarea>
+      <div class="memo-area news-area diary-rich-editor" id="newsInput" contenteditable="true" data-placeholder="이 날의 신문 스크랩..."></div>
+      <div class="diary-img-context-bar hidden" id="newsImageContextBar">
+        <span class="diary-img-context-label">그림 크기</span>
+        <button type="button" class="diary-img-btn" data-note-img-action="w-50">50%</button>
+        <button type="button" class="diary-img-btn" data-note-img-action="w-75">75%</button>
+        <button type="button" class="diary-img-btn" data-note-img-action="w-100">100%</button>
+        <button type="button" class="diary-img-btn accent" data-note-img-action="edit-sketch">필기 덧그리기</button>
+        <button type="button" class="diary-img-btn danger" data-note-img-action="del-img">삭제</button>
+      </div>
       <div class="action-row" style="justify-content: space-between;">
-        <button class="spen-open-btn" id="openNewsSpenBtn" title="S-Pen 손필기 열기">✍️ 손필기 (S-Pen)</button>
+        <button type="button" class="spen-open-btn" id="openNewsSpenBtn" title="글 중간에 손필기 그림 그려서 넣기">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
+          <span>손필기</span>
+        </button>
         <div style="display: flex; align-items: center; gap: 8px;">
           <span class="save-status" id="newsStatus"></span>
           <button class="action-btn" id="saveNewsBtn">신문 저장</button>
@@ -1879,9 +1901,9 @@
     </div>
   </div>
 
-  <script src="./js/supabase.js?v=6.9"></script>
+  <script src="./js/supabase.js?v=7.0"></script>
   <script src="./js/ai_lexicon_v2.js?v=3.8"></script>
-  <script src="./js/app.js?v=7.8"></script>
+  <script src="./js/app.js?v=7.9"></script>
   <script src="./js/meeting.js?v=2.7"></script>
   <script src="./js/report.js?v=1.9"></script>
   <script src="./js/tetris.js?v=2.1"></script>
@@ -1896,6 +1918,6 @@
   <script src="./reader/reader_tts.js?v=1.7"></script>
   <script src="./reader/reader_xp.js?v=1.7"></script>
   <script src="./reader/reader_app.js?v=1.7"></script>
-  <script src="./js/spen-canvas-note.js?v=1.1"></script>
+  <script src="./js/spen-canvas-note.js?v=1.2"></script>
 </body>
 </html>

@@ -963,10 +963,17 @@
     try {
       const dateKey = getCurrentDateKey();
 
+      const hasNoteEditorContent = (el) => Boolean(
+        el && (
+          (typeof el.value === 'string' && el.value.trim().length > 0) ||
+          (el.isContentEditable && (((el.textContent || '').trim().length > 0) || Boolean(el.querySelector('img'))))
+        )
+      );
+
       // 1. 메모 뱃지
       const memoBadge = document.getElementById('memoBadge');
       const memoInput = document.getElementById('memoInput');
-      const hasMemoText = memoInput && memoInput.value && memoInput.value.trim().length > 0;
+      const hasMemoText = hasNoteEditorContent(memoInput);
       const hasMemoSpen = checkHasSpenNote('memo', dateKey);
       if (memoBadge) {
         memoBadge.style.display = (hasMemoText || hasMemoSpen) ? 'flex' : 'none';
@@ -975,10 +982,7 @@
       // 2. 일기 뱃지
       const diaryBadge = document.getElementById('diaryBadge');
       const diaryInput = document.getElementById('diaryInput');
-      const hasDiaryText = diaryInput && (
-        (typeof diaryInput.value === 'string' && diaryInput.value.trim().length > 0) ||
-        (diaryInput.isContentEditable && (((diaryInput.textContent || '').trim().length > 0) || Boolean(diaryInput.querySelector('img'))))
-      );
+      const hasDiaryText = hasNoteEditorContent(diaryInput);
       const hasDiarySpen = checkHasSpenNote('diary', dateKey);
       if (diaryBadge) {
         diaryBadge.style.display = (hasDiaryText || hasDiarySpen) ? 'flex' : 'none';
@@ -987,7 +991,7 @@
       // 3. 신문 뱃지
       const newsBadge = document.getElementById('newsBadge');
       const newsInput = document.getElementById('newsInput');
-      const hasNewsText = newsInput && newsInput.value && newsInput.value.trim().length > 0;
+      const hasNewsText = hasNoteEditorContent(newsInput);
       const hasNewsSpen = checkHasSpenNote('news', dateKey);
       if (newsBadge) {
         newsBadge.style.display = (hasNewsText || hasNewsSpen) ? 'flex' : 'none';

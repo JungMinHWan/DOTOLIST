@@ -596,7 +596,7 @@ const api = {
       if (n.error) throw n.error;
 
       const kwLower = String(keyword).toLowerCase();
-      const filteredDiaries = (d.data || []).filter(row => {
+      const filterRichRows = (rows) => (rows || []).filter(row => {
         const raw = String(row.content || '');
         if (!/<[a-z][\s\S]*>/i.test(raw)) return true;
         const plain = raw
@@ -607,9 +607,9 @@ const api = {
 
       return {
         tasks: this._sortTasks(t.data || []),
-        memos: m.data || [],
-        diaries: filteredDiaries,
-        news: n.data || []
+        memos: filterRichRows(m.data),
+        diaries: filterRichRows(d.data),
+        news: filterRichRows(n.data)
       };
     } catch (e) {
       console.error(e);

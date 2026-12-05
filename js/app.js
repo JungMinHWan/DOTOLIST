@@ -389,34 +389,28 @@ document.addEventListener('DOMContentLoaded', async function() {
   document.getElementById('saveDiaryBtn').onclick = saveDiary;
   document.getElementById('saveNewsBtn').onclick = saveNews;
 
-  // 손필기(S-Pen) 전용 모달 오픈 버튼
-  const memoSpenBtn = document.getElementById('openMemoSpenBtn');
-  if (memoSpenBtn) {
-    memoSpenBtn.onclick = () => {
-      if (window.openSpenNote) window.openSpenNote('memo', currentMetricsDate || selectedDate);
-    };
-  }
-  const diarySpenBtn = document.getElementById('openDiarySpenBtn');
-  if (diarySpenBtn) {
-    diarySpenBtn.addEventListener('pointerdown', (e) => {
-      saveDiaryCursorSelection();
-      e.preventDefault();
-    });
-    diarySpenBtn.onmousedown = (e) => {
-      saveDiaryCursorSelection();
-      e.preventDefault();
-    };
-    diarySpenBtn.onclick = () => {
-      openDiaryInlineSketchModal(null);
-    };
-  }
-  initDiaryRichSketchSupport();
-  const newsSpenBtn = document.getElementById('openNewsSpenBtn');
-  if (newsSpenBtn) {
-    newsSpenBtn.onclick = () => {
-      if (window.openSpenNote) window.openSpenNote('news', currentMetricsDate || selectedDate);
-    };
-  }
+  // 메모 / 일기 / 신문 인라인 손필기 첨부 버튼 바인딩
+  [
+    { btnId: 'openMemoSpenBtn', type: 'memo' },
+    { btnId: 'openDiarySpenBtn', type: 'diary' },
+    { btnId: 'openNewsSpenBtn', type: 'news' }
+  ].forEach(({ btnId, type }) => {
+    const spenBtn = document.getElementById(btnId);
+    if (spenBtn) {
+      spenBtn.addEventListener('pointerdown', (e) => {
+        saveHeaderNoteCursorSelection(type);
+        e.preventDefault();
+      });
+      spenBtn.onmousedown = (e) => {
+        saveHeaderNoteCursorSelection(type);
+        e.preventDefault();
+      };
+      spenBtn.onclick = () => {
+        openHeaderNoteInlineSketchModal(type, null);
+      };
+    }
+  });
+  initAllHeaderRichSketchSupport();
   
   // 기간 탭 및 롱프레스 이벤트 바인딩
   document.querySelectorAll('.period-tab').forEach(tab => {
@@ -689,7 +683,7 @@ document.addEventListener('DOMContentLoaded', async function() {
       e.stopPropagation();
     }
   };
-  ['bookNotesTextarea', 'diaryInput', 'bookList', 'goalExecutionList'].forEach(id => {
+  ['bookNotesTextarea', 'memoInput', 'diaryInput', 'newsInput', 'bookList', 'goalExecutionList'].forEach(id => {
     const el = document.getElementById(id);
     if (el) {
       el.addEventListener('touchmove', preventScrollLeak, { passive: true });
@@ -1955,14 +1949,9 @@ async function refreshAllData() {
     metricInput.value = resolvedText;
   }
   
-  const memo = document.getElementById('memoInput');
-  memo.value = ''; memo.placeholder = '로딩 중...';
-  
-  const diary = document.getElementById('diaryInput');
-  setDiaryEditorContent('', '로딩 중...');
-  
-  const newsEl = document.getElementById('newsInput');
-  newsEl.value = ''; newsEl.placeholder = '로딩 중...';
+  setHeaderNoteEditorContent('memo', '', '로딩 중...');
+  setHeaderNoteEditorContent('diary', '', '로딩 중...');
+  setHeaderNoteEditorContent('news', '', '로딩 중...');
   
   console.log('calling api.getDailyMemo');
   const r = await api.getDailyMemo(currentMetricsDate);
@@ -1983,8 +1972,7 @@ async function refreshAllData() {
     }
   }
 
-  memo.value = finalContent;
-  memo.placeholder = `${formatDateKorean(currentMetricsDate)} 메모...`;
+  setHeaderNoteEditorContent('memo', finalContent, `${formatDateKorean(currentMetricsDate)} 메모...`);
   updateMemoBadge(finalContent);
 
   const rd = await api.getDailyDiary(currentMetricsDate);
@@ -1999,7 +1987,7 @@ async function refreshAllData() {
       api.saveDailyDiary(currentMetricsDate, finalDiary);
     }
   }
-  setDiaryEditorContent(finalDiary, `${formatDateKorean(currentMetricsDate)} 일기...`);
+  setHeaderNoteEditorContent('diary', finalDiary, `${formatDateKorean(currentMetricsDate)} 일기...`);
   updateBadge('diaryBadge', finalDiary);
 
   const rn = await api.getDailyNews(currentMetricsDate);
@@ -2014,8 +2002,7 @@ async function refreshAllData() {
       api.saveDailyNews(currentMetricsDate, finalNews);
     }
   }
-  newsEl.value = finalNews;
-  newsEl.placeholder = `${formatDateKorean(currentMetricsDate)} 신문...`;
+  setHeaderNoteEditorContent('news', finalNews, `${formatDateKorean(currentMetricsDate)} 신문...`);
   updateBadge('newsBadge', finalNews);
   
   loadTasks();
@@ -2456,7 +2443,7 @@ async function saveMetrics() {
 
 async function saveMemo() {
   const btn = document.getElementById('saveMemoBtn');
-  const content = document.getElementById('memoInput').value;
+  const content = getHeaderNoteEditorContent('memo');
   const st = document.getElementById('memoStatus');
   
   btn.disabled = true; btn.innerText = '저장 중...';
@@ -2493,7 +2480,7 @@ async function saveMemo() {
 
 async function saveDiary() {
   const btn = document.getElementById('saveDiaryBtn');
-  const content = getDiaryEditorContent();
+  const content = getHeaderNoteEditorContent('diary');
   const st = document.getElementById('diaryStatus');
   
   btn.disabled = true; btn.innerText = '저장 중...';
@@ -2530,7 +2517,7 @@ async function saveDiary() {
 
 async function saveNews() {
   const btn = document.getElementById('saveNewsBtn');
-  const content = document.getElementById('newsInput').value;
+  const content = getHeaderNoteEditorContent('news');
   const st = document.getElementById('newsStatus');
   
   btn.disabled = true; btn.innerText = '저장 중...';
@@ -3825,7 +3812,7 @@ function setupAutoSaveEvents() {
 
       if (currentMetricsDate) {
         try {
-          localStorage.setItem(`draft_memo_${currentMetricsDate}`, memoInput.value);
+          localStorage.setItem(`draft_memo_${currentMetricsDate}`, getHeaderNoteEditorContent('memo'));
         } catch (e) {}
       }
 
@@ -3853,7 +3840,7 @@ function setupAutoSaveEvents() {
 
       if (currentMetricsDate) {
         try {
-          localStorage.setItem(`draft_diary_${currentMetricsDate}`, getDiaryEditorContent());
+          localStorage.setItem(`draft_diary_${currentMetricsDate}`, getHeaderNoteEditorContent('diary'));
         } catch (e) {}
       }
 
@@ -3881,7 +3868,7 @@ function setupAutoSaveEvents() {
 
       if (currentMetricsDate) {
         try {
-          localStorage.setItem(`draft_news_${currentMetricsDate}`, newsInput.value);
+          localStorage.setItem(`draft_news_${currentMetricsDate}`, getHeaderNoteEditorContent('news'));
         } catch (e) {}
       }
 
@@ -3992,7 +3979,7 @@ async function saveMetricsRealtime() {
 async function saveMemoRealtime() {
   const memoInput = document.getElementById('memoInput');
   if (!memoInput) return;
-  const content = memoInput.value;
+  const content = getHeaderNoteEditorContent('memo');
   const statusEl = document.getElementById('memoStatus');
   if (statusEl) {
     statusEl.innerText = '저장 중...';
@@ -4034,9 +4021,33 @@ async function saveMemoRealtime() {
   }
 }
 
-// === 일기장(diaryInput) 본문 인라인 손필기 첨부 헬퍼 ===
-let savedDiarySelectionRange = null;
-let activeDiaryImageEl = null;
+// === 메모 / 일기 / 신문 공통 본문 인라인 손필기 첨부 헬퍼 ===
+const HEADER_NOTE_CONFIG = {
+  memo: {
+    inputId: 'memoInput',
+    barId: 'memoImageContextBar',
+    draftPrefix: 'draft_memo_',
+    altText: '메모 손필기',
+    saveFn: () => saveMemoRealtime()
+  },
+  diary: {
+    inputId: 'diaryInput',
+    barId: 'diaryImageContextBar',
+    draftPrefix: 'draft_diary_',
+    altText: '일기 손필기',
+    saveFn: () => saveDiaryRealtime()
+  },
+  news: {
+    inputId: 'newsInput',
+    barId: 'newsImageContextBar',
+    draftPrefix: 'draft_news_',
+    altText: '신문 손필기',
+    saveFn: () => saveNewsRealtime()
+  }
+};
+
+const savedHeaderNoteRanges = { memo: null, diary: null, news: null };
+const activeHeaderNoteImages = { memo: null, diary: null, news: null };
 
 function stripDiaryContentToPlainText(raw, includeSketchLabel = false) {
   if (!raw) return '';
@@ -4052,197 +4063,219 @@ function stripDiaryContentToPlainText(raw, includeSketchLabel = false) {
   return (tmp.textContent || tmp.innerText || '').replace(/\n{3,}/g, '\n\n').trim();
 }
 
-function hideDiaryImageContextBar() {
-  if (activeDiaryImageEl) {
-    activeDiaryImageEl.classList.remove('selected-diary-img');
-    activeDiaryImageEl = null;
+function hideHeaderNoteImageBar(type) {
+  const cfg = HEADER_NOTE_CONFIG[type];
+  if (!cfg) return;
+  const activeImg = activeHeaderNoteImages[type];
+  if (activeImg) {
+    activeImg.classList.remove('selected-diary-img');
+    activeHeaderNoteImages[type] = null;
   }
-  const bar = document.getElementById('diaryImageContextBar');
+  const bar = document.getElementById(cfg.barId);
   if (bar) bar.classList.add('hidden');
 }
 
-function setDiaryEditorContent(raw, placeholderText) {
-  const diaryEl = document.getElementById('diaryInput');
-  if (!diaryEl) return;
-  hideDiaryImageContextBar();
-  savedDiarySelectionRange = null;
+function setHeaderNoteEditorContent(type, raw, placeholderText) {
+  const cfg = HEADER_NOTE_CONFIG[type];
+  if (!cfg) return;
+  const el = document.getElementById(cfg.inputId);
+  if (!el) return;
+
+  hideHeaderNoteImageBar(type);
+  savedHeaderNoteRanges[type] = null;
 
   if (placeholderText !== undefined) {
-    diaryEl.setAttribute('data-placeholder', placeholderText);
+    el.setAttribute('data-placeholder', placeholderText);
   }
 
   if (!raw || !String(raw).trim()) {
-    diaryEl.innerHTML = '';
+    el.innerHTML = '';
     return;
   }
 
   const str = String(raw);
   const hasHtml = /<\/?(p|div|figure|img|br|span|s|strike|del|b|strong|i|em|u)\b/i.test(str);
   if (hasHtml) {
-    diaryEl.innerHTML = str;
+    el.innerHTML = str;
   } else {
     const lines = str.split(/\r?\n/);
-    diaryEl.innerHTML = lines.map(line => `<p>${line ? escapeHtml(line) : '<br>'}</p>`).join('');
+    el.innerHTML = lines.map(line => `<p>${line ? escapeHtml(line) : '<br>'}</p>`).join('');
   }
 }
 
-function getDiaryEditorContent() {
-  const diaryEl = document.getElementById('diaryInput');
-  if (!diaryEl) return '';
+function getHeaderNoteEditorContent(type) {
+  const cfg = HEADER_NOTE_CONFIG[type];
+  if (!cfg) return '';
+  const el = document.getElementById(cfg.inputId);
+  if (!el) return '';
 
-  const hasImg = Boolean(diaryEl.querySelector('img'));
-  const plain = (diaryEl.textContent || '').trim();
+  const hasImg = Boolean(el.querySelector('img'));
+  const plain = (el.textContent || '').trim();
   if (!hasImg && plain.length === 0) {
     return '';
   }
 
-  const selectedImg = activeDiaryImageEl;
-  if (selectedImg && diaryEl.contains(selectedImg)) {
+  const selectedImg = activeHeaderNoteImages[type];
+  if (selectedImg && el.contains(selectedImg)) {
     selectedImg.classList.remove('selected-diary-img');
   }
-  const html = diaryEl.innerHTML;
-  if (selectedImg && diaryEl.contains(selectedImg)) {
+  const html = el.innerHTML;
+  if (selectedImg && el.contains(selectedImg)) {
     selectedImg.classList.add('selected-diary-img');
   }
   return html;
 }
 
-function saveDiaryCursorSelection() {
-  const diaryEl = document.getElementById('diaryInput');
-  if (!diaryEl) return;
+function saveHeaderNoteCursorSelection(type) {
+  const cfg = HEADER_NOTE_CONFIG[type];
+  if (!cfg) return;
+  const el = document.getElementById(cfg.inputId);
+  if (!el) return;
   const sel = window.getSelection();
   if (sel && sel.rangeCount > 0) {
     const range = sel.getRangeAt(0);
-    if (diaryEl.contains(range.commonAncestorContainer)) {
-      savedDiarySelectionRange = range.cloneRange();
+    if (el.contains(range.commonAncestorContainer)) {
+      savedHeaderNoteRanges[type] = range.cloneRange();
     }
   }
 }
 
-function restoreDiaryCursorSelection() {
-  const diaryEl = document.getElementById('diaryInput');
-  if (!diaryEl) return;
-  diaryEl.focus({ preventScroll: true });
+function restoreHeaderNoteCursorSelection(type) {
+  const cfg = HEADER_NOTE_CONFIG[type];
+  if (!cfg) return;
+  const el = document.getElementById(cfg.inputId);
+  if (!el) return;
+  el.focus({ preventScroll: true });
   const sel = window.getSelection();
-  if (savedDiarySelectionRange && diaryEl.contains(savedDiarySelectionRange.commonAncestorContainer) && sel) {
+  const saved = savedHeaderNoteRanges[type];
+  if (saved && el.contains(saved.commonAncestorContainer) && sel) {
     try {
       sel.removeAllRanges();
-      sel.addRange(savedDiarySelectionRange);
+      sel.addRange(saved);
     } catch (_) {}
   }
 }
 
-function openDiaryInlineSketchModal(targetImg = null) {
+function openHeaderNoteInlineSketchModal(type, targetImg = null) {
+  const cfg = HEADER_NOTE_CONFIG[type];
+  if (!cfg) return;
   if (!window.reportStudio || typeof window.reportStudio.openCustomSketch !== 'function') {
     alert('손필기 모듈을 불러오는 중입니다. 잠시 후 다시 눌러 주세요.');
     return;
   }
 
-  const savedRangeSnapshot = savedDiarySelectionRange ? savedDiarySelectionRange.cloneRange() : null;
+  const savedRangeSnapshot = savedHeaderNoteRanges[type] ? savedHeaderNoteRanges[type].cloneRange() : null;
 
   window.reportStudio.openCustomSketch({
     existingImg: targetImg,
     onConfirm: async (dataUrl, editedImg) => {
-      const diaryEl = document.getElementById('diaryInput');
-      if (!diaryEl) return;
+      const el = document.getElementById(cfg.inputId);
+      if (!el) return;
 
-      if (editedImg && diaryEl.contains(editedImg)) {
+      if (editedImg && el.contains(editedImg)) {
         editedImg.src = dataUrl;
         editedImg.setAttribute('data-handwriting', 'true');
         if (currentMetricsDate) {
-          try { localStorage.setItem(`draft_diary_${currentMetricsDate}`, getDiaryEditorContent()); } catch (_) {}
+          try { localStorage.setItem(`${cfg.draftPrefix}${currentMetricsDate}`, getHeaderNoteEditorContent(type)); } catch (_) {}
         }
-        await saveDiaryRealtime();
+        await cfg.saveFn();
         return;
       }
 
       if (savedRangeSnapshot) {
-        savedDiarySelectionRange = savedRangeSnapshot;
+        savedHeaderNoteRanges[type] = savedRangeSnapshot;
       }
-      restoreDiaryCursorSelection();
+      restoreHeaderNoteCursorSelection(type);
 
-      const html = `<figure class="diary-sketch-figure"><img src="${dataUrl}" data-handwriting="true" alt="일기 손필기" style="width: 100%;"></figure><p><br></p>`;
+      const html = `<figure class="diary-sketch-figure"><img src="${dataUrl}" data-handwriting="true" alt="${cfg.altText}" style="width: 100%;"></figure><p><br></p>`;
       const sel = window.getSelection();
-      if (!sel || sel.rangeCount === 0 || !diaryEl.contains(sel.anchorNode)) {
-        diaryEl.insertAdjacentHTML('beforeend', html);
+      if (!sel || sel.rangeCount === 0 || !el.contains(sel.anchorNode)) {
+        el.insertAdjacentHTML('beforeend', html);
       } else {
         document.execCommand('insertHTML', false, html);
       }
 
-      saveDiaryCursorSelection();
+      saveHeaderNoteCursorSelection(type);
       if (currentMetricsDate) {
-        try { localStorage.setItem(`draft_diary_${currentMetricsDate}`, getDiaryEditorContent()); } catch (_) {}
+        try { localStorage.setItem(`${cfg.draftPrefix}${currentMetricsDate}`, getHeaderNoteEditorContent(type)); } catch (_) {}
       }
-      await saveDiaryRealtime();
+      await cfg.saveFn();
     }
   });
 }
 
-function initDiaryRichSketchSupport() {
-  const diaryEl = document.getElementById('diaryInput');
-  const bar = document.getElementById('diaryImageContextBar');
-  if (!diaryEl) return;
+function initAllHeaderRichSketchSupport() {
+  Object.keys(HEADER_NOTE_CONFIG).forEach((type) => {
+    const cfg = HEADER_NOTE_CONFIG[type];
+    const el = document.getElementById(cfg.inputId);
+    const bar = document.getElementById(cfg.barId);
+    if (!el) return;
 
-  ['keyup', 'mouseup', 'input'].forEach(evt => {
-    diaryEl.addEventListener(evt, saveDiaryCursorSelection);
-  });
-  diaryEl.addEventListener('touchend', () => {
-    setTimeout(saveDiaryCursorSelection, 30);
-  }, { passive: true });
+    ['keyup', 'mouseup', 'input'].forEach((evt) => {
+      el.addEventListener(evt, () => saveHeaderNoteCursorSelection(type));
+    });
+    el.addEventListener('touchend', () => {
+      setTimeout(() => saveHeaderNoteCursorSelection(type), 30);
+    }, { passive: true });
 
-  document.addEventListener('selectionchange', () => {
-    if (document.activeElement !== diaryEl) return;
-    saveDiaryCursorSelection();
-  });
-
-  diaryEl.addEventListener('click', (e) => {
-    const img = e.target.closest('img');
-    if (img && diaryEl.contains(img)) {
-      if (activeDiaryImageEl && activeDiaryImageEl !== img) {
-        activeDiaryImageEl.classList.remove('selected-diary-img');
+    el.addEventListener('click', (e) => {
+      const img = e.target.closest('img');
+      if (img && el.contains(img)) {
+        if (activeHeaderNoteImages[type] && activeHeaderNoteImages[type] !== img) {
+          activeHeaderNoteImages[type].classList.remove('selected-diary-img');
+        }
+        activeHeaderNoteImages[type] = img;
+        img.classList.add('selected-diary-img');
+        if (bar) bar.classList.remove('hidden');
+      } else {
+        hideHeaderNoteImageBar(type);
       }
-      activeDiaryImageEl = img;
-      img.classList.add('selected-diary-img');
-      if (bar) bar.classList.remove('hidden');
-    } else {
-      hideDiaryImageContextBar();
+    });
+
+    if (bar) {
+      bar.querySelectorAll('[data-note-img-action]').forEach((btn) => {
+        btn.addEventListener('pointerdown', (e) => e.preventDefault());
+        btn.onclick = async () => {
+          const activeImg = activeHeaderNoteImages[type];
+          if (!activeImg || !el.contains(activeImg)) {
+            hideHeaderNoteImageBar(type);
+            return;
+          }
+          const act = btn.getAttribute('data-note-img-action');
+          if (act === 'w-50') activeImg.style.width = '50%';
+          else if (act === 'w-75') activeImg.style.width = '75%';
+          else if (act === 'w-100') activeImg.style.width = '100%';
+          else if (act === 'edit-sketch') {
+            openHeaderNoteInlineSketchModal(type, activeImg);
+            return;
+          } else if (act === 'del-img') {
+            const fig = activeImg.closest('.diary-sketch-figure');
+            if (fig) fig.remove();
+            else activeImg.remove();
+            hideHeaderNoteImageBar(type);
+          }
+          if (currentMetricsDate) {
+            try { localStorage.setItem(`${cfg.draftPrefix}${currentMetricsDate}`, getHeaderNoteEditorContent(type)); } catch (_) {}
+          }
+          await cfg.saveFn();
+        };
+      });
     }
   });
 
-  if (bar) {
-    bar.querySelectorAll('[data-diary-img-action]').forEach(btn => {
-      btn.addEventListener('pointerdown', (e) => e.preventDefault());
-      btn.onclick = async () => {
-        if (!activeDiaryImageEl || !diaryEl.contains(activeDiaryImageEl)) {
-          hideDiaryImageContextBar();
-          return;
-        }
-        const act = btn.getAttribute('data-diary-img-action');
-        if (act === 'w-50') activeDiaryImageEl.style.width = '50%';
-        else if (act === 'w-75') activeDiaryImageEl.style.width = '75%';
-        else if (act === 'w-100') activeDiaryImageEl.style.width = '100%';
-        else if (act === 'edit-sketch') {
-          openDiaryInlineSketchModal(activeDiaryImageEl);
-          return;
-        } else if (act === 'del-img') {
-          const fig = activeDiaryImageEl.closest('.diary-sketch-figure');
-          if (fig) fig.remove();
-          else activeDiaryImageEl.remove();
-          hideDiaryImageContextBar();
-        }
-        if (currentMetricsDate) {
-          try { localStorage.setItem(`draft_diary_${currentMetricsDate}`, getDiaryEditorContent()); } catch (_) {}
-        }
-        await saveDiaryRealtime();
-      };
-    });
-  }
+  document.addEventListener('selectionchange', () => {
+    const active = document.activeElement;
+    if (!active) return;
+    if (active.id === 'memoInput') saveHeaderNoteCursorSelection('memo');
+    else if (active.id === 'diaryInput') saveHeaderNoteCursorSelection('diary');
+    else if (active.id === 'newsInput') saveHeaderNoteCursorSelection('news');
+  });
 }
 
 async function saveDiaryRealtime() {
   const diaryInput = document.getElementById('diaryInput');
   if (!diaryInput) return;
-  const content = getDiaryEditorContent();
+  const content = getHeaderNoteEditorContent('diary');
   const statusEl = document.getElementById('diaryStatus');
   if (statusEl) {
     statusEl.innerText = '저장 중...';
@@ -4287,7 +4320,7 @@ async function saveDiaryRealtime() {
 async function saveNewsRealtime() {
   const newsInput = document.getElementById('newsInput');
   if (!newsInput) return;
-  const content = newsInput.value;
+  const content = getHeaderNoteEditorContent('news');
   const statusEl = document.getElementById('newsStatus');
   if (statusEl) {
     statusEl.innerText = '저장 중...';
@@ -5437,7 +5470,7 @@ function buildSkillMarkdownDocument(startDateStr, endDateStr, options, data) {
 
   if (options.includeMemos && Array.isArray(data.memos)) {
     data.memos.forEach(m => {
-      const clean = (m.content || '').replace(/\u0336/g, '').trim();
+      const clean = stripDiaryContentToPlainText(m.content || '', true).replace(/\u0336/g, '').trim();
       if (clean) {
         const b = ensureDateBucket(m.date);
         if (b) b.memo = clean;
@@ -5457,7 +5490,7 @@ function buildSkillMarkdownDocument(startDateStr, endDateStr, options, data) {
 
   if (options.includeNews && Array.isArray(data.news)) {
     data.news.forEach(n => {
-      const clean = (n.content || '').replace(/\u0336/g, '').trim();
+      const clean = stripDiaryContentToPlainText(n.content || '', true).replace(/\u0336/g, '').trim();
       if (clean) {
         const b = ensureDateBucket(n.date);
         if (b) b.news = clean;
