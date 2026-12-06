@@ -4075,6 +4075,35 @@ function hideHeaderNoteImageBar(type) {
   if (bar) bar.classList.add('hidden');
 }
 
+function ensureHeaderNoteTrailingParagraph(el) {
+  if (!el) return null;
+  const last = el.lastElementChild;
+  if (!last || last.tagName === 'FIGURE' || last.tagName === 'IMG') {
+    const p = document.createElement('p');
+    p.innerHTML = '<br>';
+    el.appendChild(p);
+    return p;
+  }
+  return last;
+}
+
+function focusHeaderNoteNodeStart(el, targetNode) {
+  if (!el || !targetNode) return;
+  el.focus({ preventScroll: true });
+  const sel = window.getSelection();
+  if (!sel) return;
+  try {
+    const r = document.createRange();
+    r.setStart(targetNode, 0);
+    r.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(r);
+    if (typeof targetNode.scrollIntoView === 'function') {
+      targetNode.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  } catch (_) {}
+}
+
 function setHeaderNoteEditorContent(type, raw, placeholderText) {
   const cfg = HEADER_NOTE_CONFIG[type];
   if (!cfg) return;
@@ -4097,6 +4126,9 @@ function setHeaderNoteEditorContent(type, raw, placeholderText) {
   const hasHtml = /<\/?(p|div|figure|img|br|span|s|strike|del|b|strong|i|em|u)\b/i.test(str);
   if (hasHtml) {
     el.innerHTML = str;
+    if (el.querySelector('img, figure')) {
+      ensureHeaderNoteTrailingParagraph(el);
+    }
   } else {
     const lines = str.split(/\r?\n/);
     el.innerHTML = lines.map(line => `<p>${line ? escapeHtml(line) : '<br>'}</p>`).join('');
@@ -4187,15 +4219,70 @@ function openHeaderNoteInlineSketchModal(type, targetImg = null) {
       }
       restoreHeaderNoteCursorSelection(type);
 
-      const html = `<figure class="diary-sketch-figure"><img src="${dataUrl}" data-handwriting="true" alt="${cfg.altText}" style="width: 100%;"></figure><p><br></p>`;
+      const fig = document.createElement('figure');
+      fig.className = 'diary-sketch-figure';
+      fig.setAttribute('contenteditable', 'false');
+      fig.innerHTML = `<img src="${dataUrl}" data-handwriting="true" alt="${cfg.altText}" style="width: 100%;">`;
+
+      const nextP = document.createElement('p');
+      nextP.innerHTML = '<br>';
+
       const sel = window.getSelection();
-      if (!sel || sel.rangeCount === 0 || !el.contains(sel.anchorNode)) {
-        el.insertAdjacentHTML('beforeend', html);
-      } else {
-        document.execCommand('insertHTML', false, html);
+      let topChild = null;
+      let activeRange = null;
+
+      if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+        activeRange = sel.getRangeAt(0);
+        let cur = activeRange.startContainer;
+        while (cur && cur !== el && cur.parentNode !== el) {
+          cur = cur.parentNode;
+        }
+        if (cur && cur !== el && cur.parentNode === el) {
+          if (cur.nodeType === Node.TEXT_NODE) {
+            const wrapP = document.createElement('p');
+            el.insertBefore(wrapP, cur);
+            wrapP.appendChild(cur);
+            topChild = wrapP;
+          } else {
+            topChild = cur;
+          }
+        }
       }
 
+      if (topChild) {
+        const isLine = topChild.tagName === 'P' || topChild.tagName === 'DIV';
+        const isEmptyLine = isLine && !(topChild.textContent || '').trim() && !topChild.querySelector('img');
+        if (isEmptyLine) {
+          el.insertBefore(fig, topChild);
+          el.insertBefore(nextP, topChild);
+          topChild.remove();
+        } else if (isLine && activeRange && topChild.contains(activeRange.endContainer)) {
+          const tailRange = document.createRange();
+          tailRange.selectNodeContents(topChild);
+          tailRange.setStart(activeRange.endContainer, activeRange.endOffset);
+          if ((tailRange.toString() || '').trim().length > 0) {
+            const tailFrag = tailRange.extractContents();
+            if (!(topChild.textContent || '').trim() && !topChild.querySelector('br')) {
+              topChild.innerHTML = '<br>';
+            }
+            const afterP = document.createElement('p');
+            afterP.appendChild(tailFrag);
+            topChild.after(fig, nextP, afterP);
+          } else {
+            topChild.after(fig, nextP);
+          }
+        } else {
+          topChild.after(fig, nextP);
+        }
+      } else {
+        el.appendChild(fig);
+        el.appendChild(nextP);
+      }
+
+      ensureHeaderNoteTrailingParagraph(el);
+      focusHeaderNoteNodeStart(el, nextP);
       saveHeaderNoteCursorSelection(type);
+
       if (currentMetricsDate) {
         try { localStorage.setItem(`${cfg.draftPrefix}${currentMetricsDate}`, getHeaderNoteEditorContent(type)); } catch (_) {}
       }
@@ -4229,6 +4316,31 @@ function initAllHeaderRichSketchSupport() {
         if (bar) bar.classList.remove('hidden');
       } else {
         hideHeaderNoteImageBar(type);
+        const lastChild = el.lastElementChild;
+        if (lastChild && e.clientY > lastChild.getBoundingClientRect().bottom - 4) {
+          const p = ensureHeaderNoteTrailingParagraph(el);
+          if (p && !(p.textContent || '').trim() && !p.querySelector('img')) {
+            focusHeaderNoteNodeStart(el, p);
+            saveHeaderNoteCursorSelection(type);
+          }
+        }
+      }
+    });
+
+    el.addEventListener('keydown', (e) => {
+      const activeImg = activeHeaderNoteImages[type];
+      if (activeImg && (e.key === 'Enter' || e.key === 'ArrowDown')) {
+        e.preventDefault();
+        const block = activeImg.closest('.diary-sketch-figure') || activeImg;
+        let nextP = block.nextElementSibling;
+        if (!nextP || nextP.tagName !== 'P' || (nextP.textContent || '').trim().length > 0 || nextP.querySelector('img')) {
+          nextP = document.createElement('p');
+          nextP.innerHTML = '<br>';
+          block.after(nextP);
+        }
+        hideHeaderNoteImageBar(type);
+        focusHeaderNoteNodeStart(el, nextP);
+        saveHeaderNoteCursorSelection(type);
       }
     });
 
@@ -4245,7 +4357,18 @@ function initAllHeaderRichSketchSupport() {
           if (act === 'w-50') activeImg.style.width = '50%';
           else if (act === 'w-75') activeImg.style.width = '75%';
           else if (act === 'w-100') activeImg.style.width = '100%';
-          else if (act === 'edit-sketch') {
+          else if (act === 'line-below') {
+            const block = activeImg.closest('.diary-sketch-figure') || activeImg;
+            let nextP = block.nextElementSibling;
+            if (!nextP || nextP.tagName !== 'P' || (nextP.textContent || '').trim().length > 0 || nextP.querySelector('img')) {
+              nextP = document.createElement('p');
+              nextP.innerHTML = '<br>';
+              block.after(nextP);
+            }
+            hideHeaderNoteImageBar(type);
+            focusHeaderNoteNodeStart(el, nextP);
+            saveHeaderNoteCursorSelection(type);
+          } else if (act === 'edit-sketch') {
             openHeaderNoteInlineSketchModal(type, activeImg);
             return;
           } else if (act === 'del-img') {

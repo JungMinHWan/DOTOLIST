@@ -658,11 +658,13 @@
   font-weight: 800;
   color: #0f172a;
   margin-bottom: 6px;
+  min-height: 1.4em;
 }
 .report-callout-body {
   font-size: 14.5px;
   color: #334155;
   line-height: 1.65;
+  min-height: 1.65em;
 }
 
 /* 인용구 블록 */
@@ -674,6 +676,22 @@
   color: #475569;
   font-style: normal;
   border-radius: 0 6px 6px 0;
+  min-height: 1.65em;
+}
+
+/* 콜아웃 / 인용구 / 체크박스 가상 플레이스홀더 (실제 텍스트 없이 빈 상태에서만 안내 표시) */
+.report-callout-title[data-placeholder]:empty::before,
+.report-callout-title[data-placeholder]:has(> br:only-child)::before,
+.report-callout-body[data-placeholder]:empty::before,
+.report-callout-body[data-placeholder]:has(> br:only-child)::before,
+.report-editor-content blockquote[data-placeholder]:empty::before,
+.report-editor-content blockquote[data-placeholder]:has(> br:only-child)::before,
+.report-check-text[data-placeholder]:empty::before,
+.report-check-text[data-placeholder]:has(> br:only-child)::before {
+  content: attr(data-placeholder);
+  color: #94a3b8;
+  font-weight: 500;
+  pointer-events: none;
 }
 
 /* 구분선 */

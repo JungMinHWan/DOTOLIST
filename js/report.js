@@ -469,6 +469,7 @@
       }
 
       editor.innerHTML = normalizeContentToRichHtml(initialRaw);
+      ensureTrailingEditableParagraph(editor);
       bindInteractiveCheckboxes(editor);
     }
 
@@ -846,18 +847,153 @@
     scheduleAutoSave();
   }
 
-  function insertHtmlBlockAtCursor(htmlString) {
+  function ensureTrailingEditableParagraph(editorEl) {
+    if (!editorEl) return null;
+    const last = editorEl.lastElementChild;
+    const needsParagraph =
+      !last ||
+      /^(FIGURE|TABLE|HR|BLOCKQUOTE)$/i.test(last.tagName) ||
+      last.classList.contains('report-callout');
+    if (needsParagraph) {
+      const p = document.createElement('p');
+      p.innerHTML = '<br>';
+      editorEl.appendChild(p);
+      return p;
+    }
+    return last;
+  }
+
+  function focusEditableBlockStart(editorEl, targetNode) {
+    if (!editorEl || !targetNode) return;
+    editorEl.focus({ preventScroll: true });
+    const sel = window.getSelection();
+    if (!sel) return;
+    try {
+      const range = document.createRange();
+      range.setStart(targetNode, 0);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      if (typeof targetNode.scrollIntoView === 'function') {
+        targetNode.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+    } catch (_) {}
+  }
+
+  function insertHtmlBlockAtCursor(htmlString, focusSelector = null) {
     restoreEditorSelection();
     const editor = document.getElementById('reportEditorContent');
     if (!editor) return;
 
+    const temp = document.createElement('div');
+    temp.innerHTML = (htmlString || '').trim();
+    const insertedNodes = Array.from(temp.children);
+    if (insertedNodes.length === 0) return;
+
     const sel = window.getSelection();
-    if (!sel || sel.rangeCount === 0 || !editor.contains(sel.anchorNode)) {
-      editor.insertAdjacentHTML('beforeend', htmlString);
-    } else {
-      document.execCommand('insertHTML', false, htmlString);
+    let topChild = null;
+    let activeRange = null;
+
+    if (sel && sel.rangeCount > 0 && editor.contains(sel.anchorNode)) {
+      activeRange = sel.getRangeAt(0);
+      let cur = activeRange.startContainer;
+      while (cur && cur !== editor && cur.parentNode !== editor) {
+        cur = cur.parentNode;
+      }
+      if (cur && cur !== editor && cur.parentNode === editor) {
+        if (cur.nodeType === Node.TEXT_NODE) {
+          const wrapP = document.createElement('p');
+          editor.insertBefore(wrapP, cur);
+          wrapP.appendChild(cur);
+          topChild = wrapP;
+        } else {
+          topChild = cur;
+        }
+      }
     }
+
+    if (topChild) {
+      const isSimpleLine =
+        (topChild.tagName === 'P' || topChild.tagName === 'DIV') &&
+        !topChild.classList.contains('report-callout') &&
+        !topChild.classList.contains('report-check-item');
+
+      const isEmptySimpleLine =
+        isSimpleLine &&
+        !(topChild.textContent || '').trim() &&
+        !topChild.querySelector('img, table, hr, input');
+
+      if (isEmptySimpleLine) {
+        insertedNodes.forEach(node => editor.insertBefore(node, topChild));
+        topChild.remove();
+      } else if (isSimpleLine && activeRange && topChild.contains(activeRange.endContainer)) {
+        const tailRange = document.createRange();
+        tailRange.selectNodeContents(topChild);
+        tailRange.setStart(activeRange.endContainer, activeRange.endOffset);
+        const hasTailText = (tailRange.toString() || '').trim().length > 0;
+
+        let anchor = topChild;
+        if (hasTailText) {
+          const tailFrag = tailRange.extractContents();
+          if (!(topChild.textContent || '').trim() && !topChild.querySelector('br')) {
+            topChild.innerHTML = '<br>';
+          }
+          insertedNodes.forEach(node => {
+            anchor.after(node);
+            anchor = node;
+          });
+          const afterP = document.createElement('p');
+          afterP.appendChild(tailFrag);
+          anchor.after(afterP);
+        } else {
+          insertedNodes.forEach(node => {
+            anchor.after(node);
+            anchor = node;
+          });
+        }
+      } else {
+        let anchor = topChild;
+        insertedNodes.forEach(node => {
+          anchor.after(node);
+          anchor = node;
+        });
+      }
+    } else {
+      insertedNodes.forEach(node => editor.appendChild(node));
+    }
+
+    ensureTrailingEditableParagraph(editor);
     bindInteractiveCheckboxes(editor);
+
+    let focusTarget = null;
+    if (focusSelector) {
+      for (const node of insertedNodes) {
+        if (node.matches && node.matches(focusSelector)) {
+          focusTarget = node;
+          break;
+        }
+        const sub = node.querySelector && node.querySelector(focusSelector);
+        if (sub) {
+          focusTarget = sub;
+          break;
+        }
+      }
+    }
+
+    if (!focusTarget) {
+      const lastInserted = insertedNodes[insertedNodes.length - 1];
+      if (lastInserted && lastInserted.tagName === 'P') {
+        focusTarget = lastInserted;
+      } else if (lastInserted && lastInserted.nextElementSibling) {
+        focusTarget = lastInserted.nextElementSibling;
+      } else {
+        focusTarget = ensureTrailingEditableParagraph(editor);
+      }
+    }
+
+    if (focusTarget) {
+      focusEditableBlockStart(editor, focusTarget);
+    }
     saveEditorSelection();
     scheduleAutoSave();
   }
@@ -865,20 +1001,19 @@
   function insertCalloutBox() {
     const html = `
       <div class="report-callout">
-        <div class="report-callout-title">핵심 요약</div>
-        <div class="report-callout-body">주요 보고 사항이나 핵심 결론을 이곳에 작성하세요.</div>
+        <div class="report-callout-body" data-placeholder="요약 또는 강조할 내용을 입력하세요"><br></div>
       </div>
       <p><br></p>
     `;
-    insertHtmlBlockAtCursor(html);
+    insertHtmlBlockAtCursor(html, '.report-callout-body');
   }
 
   function insertBlockquote() {
     const html = `
-      <blockquote>인용하거나 강조할 참고 문구를 입력하세요.</blockquote>
+      <blockquote data-placeholder="인용하거나 기억할 문장을 입력하세요"><br></blockquote>
       <p><br></p>
     `;
-    insertHtmlBlockAtCursor(html);
+    insertHtmlBlockAtCursor(html, 'blockquote');
   }
 
   function insertDivider() {
@@ -890,10 +1025,10 @@
     const html = `
       <div class="report-check-item">
         <input type="checkbox" class="report-check-box">
-        <div class="report-check-text">점검 항목을 입력하세요</div>
+        <div class="report-check-text" data-placeholder="점검 항목을 입력하세요"><br></div>
       </div>
     `;
-    insertHtmlBlockAtCursor(html);
+    insertHtmlBlockAtCursor(html, '.report-check-text');
   }
 
   function bindInteractiveCheckboxes(container) {
@@ -1939,9 +2074,8 @@
     try {
       const dataUrl = await processImageFileToDataUrl(file);
       const html = `
-        <figure class="report-image-figure">
+        <figure class="report-image-figure" contenteditable="false">
           <img src="${dataUrl}" alt="첨부 이미지" style="width: 100%;">
-          <figcaption class="report-image-caption" contenteditable="true">이미지 설명 입력 (불필요 시 지우세요)</figcaption>
         </figure>
         <p><br></p>
       `;
@@ -1952,6 +2086,22 @@
     }
   }
 
+  function focusOrCreateLineBelowImage(imgEl) {
+    const editor = document.getElementById('reportEditorContent');
+    if (!editor || !imgEl) return;
+    const block = imgEl.closest('.report-image-figure') || imgEl;
+    let nextP = block.nextElementSibling;
+    if (!nextP || nextP.tagName !== 'P' || (nextP.textContent || '').trim().length > 0 || nextP.querySelector('img')) {
+      nextP = document.createElement('p');
+      nextP.innerHTML = '<br>';
+      block.after(nextP);
+    }
+    hideContextBars();
+    focusEditableBlockStart(editor, nextP);
+    saveEditorSelection();
+    scheduleAutoSave();
+  }
+
   function handleImageAction(action) {
     if (!activeImageElement) return;
     if (action === 'w-50') {
@@ -1960,6 +2110,9 @@
       activeImageElement.style.width = '75%';
     } else if (action === 'w-100') {
       activeImageElement.style.width = '100%';
+    } else if (action === 'line-below') {
+      focusOrCreateLineBelowImage(activeImageElement);
+      return;
     } else if (action === 'edit-sketch') {
       openReportSketchModal(activeImageElement);
       return;
@@ -1971,6 +2124,8 @@
         activeImageElement.remove();
       }
       hideContextBars();
+      const editor = document.getElementById('reportEditorContent');
+      ensureTrailingEditableParagraph(editor);
     }
     scheduleAutoSave();
   }
@@ -2549,7 +2704,7 @@
     }
 
     const html = `
-      <figure class="report-image-figure">
+      <figure class="report-image-figure" contenteditable="false">
         <img src="${dataUrl}" data-handwriting="true" alt="손필기 그림" style="width: 100%;">
       </figure>
       <p><br></p>
@@ -2701,6 +2856,7 @@
     const contentClone = editor.cloneNode(true);
     contentClone.removeAttribute('contenteditable');
     contentClone.querySelectorAll('[contenteditable]').forEach(el => el.removeAttribute('contenteditable'));
+    contentClone.querySelectorAll('[data-placeholder]').forEach(el => el.removeAttribute('data-placeholder'));
     contentClone.querySelectorAll('img.selected-media').forEach(img => img.classList.remove('selected-media'));
     contentClone.querySelectorAll('.table-cell-selected').forEach(cell => cell.classList.remove('table-cell-selected'));
 
@@ -3195,6 +3351,12 @@
       });
 
       editor.addEventListener('keydown', (e) => {
+        if (activeImageElement && (e.key === 'Enter' || e.key === 'ArrowDown')) {
+          e.preventDefault();
+          focusOrCreateLineBelowImage(activeImageElement);
+          return;
+        }
+
         const isCmdOrCtrl = e.metaKey || e.ctrlKey;
         const code = e.code || '';
         const keyLower = (e.key || '').toLowerCase();
@@ -3484,8 +3646,31 @@
           if (tableBar) tableBar.classList.add('show');
         } else {
           hideContextBars();
+          // 문서 맨 아래 이미지/표/박스 하단 여백을 터치했을 때 항상 새 줄에 커서가 들어가도록 보장
+          const lastChild = editor.lastElementChild;
+          if (lastChild && e.clientY > lastChild.getBoundingClientRect().bottom - 4) {
+            const p = ensureTrailingEditableParagraph(editor);
+            if (p && !(p.textContent || '').trim() && !p.querySelector('img')) {
+              focusEditableBlockStart(editor, p);
+              saveEditorSelection();
+            }
+          }
         }
       });
+
+      const docSheet = document.querySelector('.report-document-sheet');
+      if (docSheet) {
+        docSheet.addEventListener('click', (e) => {
+          if (e.target === docSheet) {
+            hideContextBars();
+            const p = ensureTrailingEditableParagraph(editor);
+            if (p) {
+              focusEditableBlockStart(editor, p);
+              saveEditorSelection();
+            }
+          }
+        });
+      }
 
       // 클립보드 이미지 붙여넣기 지원
       editor.addEventListener('paste', async (e) => {
