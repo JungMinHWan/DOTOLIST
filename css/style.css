@@ -205,6 +205,7 @@ body {
   line-height: 1.6;
 }
 .diary-rich-editor {
+  position: relative;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   white-space: pre-wrap;
@@ -214,9 +215,16 @@ body {
 }
 .diary-rich-editor:empty::before {
   content: attr(data-placeholder);
+  position: absolute;
+  left: 16px;
+  top: 16px;
+  right: 16px;
   color: #94a3b8;
   font-weight: 500;
   pointer-events: none;
+}
+.diary-rich-editor.is-composing::before {
+  display: none !important;
 }
 .diary-rich-editor p,
 .diary-rich-editor div {

@@ -569,6 +569,7 @@
 }
 
 .report-editor-content {
+  position: relative;
   min-height: 420px;
   outline: none;
   font-size: 15px;
@@ -579,8 +580,15 @@
 }
 .report-editor-content:empty::before {
   content: attr(data-placeholder);
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
   color: #94a3b8;
   pointer-events: none;
+}
+.report-editor-content.is-composing::before {
+  display: none !important;
 }
 
 /* 에디터 내부 문서 타이포그래피 및 블록 스타일 */
@@ -654,6 +662,7 @@
   margin: 14px 0;
 }
 .report-callout-title {
+  position: relative;
   font-size: 14px;
   font-weight: 800;
   color: #0f172a;
@@ -661,6 +670,7 @@
   min-height: 1.4em;
 }
 .report-callout-body {
+  position: relative;
   font-size: 14.5px;
   color: #334155;
   line-height: 1.65;
@@ -669,6 +679,7 @@
 
 /* 인용구 블록 */
 .report-editor-content blockquote {
+  position: relative;
   margin: 14px 0;
   padding: 10px 16px;
   border-left: 3px solid #64748b;
@@ -679,19 +690,46 @@
   min-height: 1.65em;
 }
 
-/* 콜아웃 / 인용구 / 체크박스 가상 플레이스홀더 (실제 텍스트 없이 빈 상태에서만 안내 표시) */
+/* 콜아웃 / 인용구 / 체크박스 가상 플레이스홀더 (절대 위치로 가장 왼쪽부터 커서 시작 + 첫 키 입력 시 즉시 숨김) */
+.report-callout-title[data-placeholder][data-empty="true"]::before,
 .report-callout-title[data-placeholder]:empty::before,
-.report-callout-title[data-placeholder]:has(> br:only-child)::before,
+.report-callout-body[data-placeholder][data-empty="true"]::before,
 .report-callout-body[data-placeholder]:empty::before,
-.report-callout-body[data-placeholder]:has(> br:only-child)::before,
-.report-editor-content blockquote[data-placeholder]:empty::before,
-.report-editor-content blockquote[data-placeholder]:has(> br:only-child)::before,
-.report-check-text[data-placeholder]:empty::before,
-.report-check-text[data-placeholder]:has(> br:only-child)::before {
+.report-check-text[data-placeholder][data-empty="true"]::before,
+.report-check-text[data-placeholder]:empty::before {
   content: attr(data-placeholder);
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
   color: #94a3b8;
   font-weight: 500;
   pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.report-editor-content blockquote[data-placeholder][data-empty="true"]::before,
+.report-editor-content blockquote[data-placeholder]:empty::before {
+  content: attr(data-placeholder);
+  position: absolute;
+  left: 16px;
+  top: 10px;
+  right: 16px;
+  color: #94a3b8;
+  font-weight: 500;
+  pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.report-callout-title.is-composing::before,
+.report-callout-body.is-composing::before,
+.report-check-text.is-composing::before,
+.report-editor-content blockquote.is-composing::before {
+  display: none !important;
 }
 
 /* 구분선 */
@@ -778,8 +816,10 @@
   flex-shrink: 0;
 }
 .report-check-text {
+  position: relative;
   flex: 1;
   min-width: 0;
+  min-height: 1.5em;
 }
 .report-check-item.checked .report-check-text {
   text-decoration: line-through;

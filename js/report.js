@@ -470,6 +470,7 @@
 
       editor.innerHTML = normalizeContentToRichHtml(initialRaw);
       ensureTrailingEditableParagraph(editor);
+      syncBlockPlaceholderStates(editor);
       bindInteractiveCheckboxes(editor);
     }
 
@@ -650,6 +651,8 @@
     editor.querySelectorAll('.table-cell-selected').forEach(cell => {
       cell.classList.remove('table-cell-selected');
     });
+
+    syncBlockPlaceholderStates(editor);
 
     const htmlContent = editor.innerHTML;
 
@@ -847,6 +850,39 @@
     scheduleAutoSave();
   }
 
+  function syncBlockPlaceholderStates(editorEl) {
+    if (!editorEl) return;
+    editorEl.querySelectorAll('[data-placeholder]').forEach(el => {
+      if (el === editorEl) return;
+      const text = (el.textContent || '').replace(/\u200B/g, '');
+      const brCount = el.querySelectorAll('br').length;
+      const hasMedia = Boolean(el.querySelector('img, table, hr'));
+      if (text.length === 0 && !hasMedia && brCount <= 1) {
+        el.setAttribute('data-empty', 'true');
+      } else {
+        el.removeAttribute('data-empty');
+      }
+    });
+  }
+
+  function getActivePlaceholderBlock(editorEl) {
+    const sel = window.getSelection();
+    if (!sel || !sel.anchorNode || !editorEl.contains(sel.anchorNode)) return null;
+    const anchorEl = sel.anchorNode.nodeType === Node.ELEMENT_NODE ? sel.anchorNode : sel.anchorNode.parentElement;
+    if (!anchorEl || !anchorEl.closest) return null;
+    const found = anchorEl.closest('[data-placeholder]');
+    return found && found !== editorEl ? found : null;
+  }
+
+  function getActiveSoftBreakBox(editorEl) {
+    const sel = window.getSelection();
+    if (!sel || !sel.anchorNode || !editorEl.contains(sel.anchorNode)) return null;
+    const anchorEl = sel.anchorNode.nodeType === Node.ELEMENT_NODE ? sel.anchorNode : sel.anchorNode.parentElement;
+    if (!anchorEl || !anchorEl.closest) return null;
+    if (anchorEl.closest('li, td, th')) return null;
+    return anchorEl.closest('.report-callout-body, .report-callout-title, .report-callout, blockquote');
+  }
+
   function ensureTrailingEditableParagraph(editorEl) {
     if (!editorEl) return null;
     const last = editorEl.lastElementChild;
@@ -963,6 +999,7 @@
     }
 
     ensureTrailingEditableParagraph(editor);
+    syncBlockPlaceholderStates(editor);
     bindInteractiveCheckboxes(editor);
 
     let focusTarget = null;
@@ -1001,7 +1038,7 @@
   function insertCalloutBox() {
     const html = `
       <div class="report-callout">
-        <div class="report-callout-body" data-placeholder="요약 또는 강조할 내용을 입력하세요"><br></div>
+        <div class="report-callout-body" data-placeholder="요약 또는 강조할 내용을 입력하세요" data-empty="true"><br></div>
       </div>
       <p><br></p>
     `;
@@ -1010,7 +1047,7 @@
 
   function insertBlockquote() {
     const html = `
-      <blockquote data-placeholder="인용하거나 기억할 문장을 입력하세요"><br></blockquote>
+      <blockquote data-placeholder="인용하거나 기억할 문장을 입력하세요" data-empty="true"><br></blockquote>
       <p><br></p>
     `;
     insertHtmlBlockAtCursor(html, 'blockquote');
@@ -1025,7 +1062,7 @@
     const html = `
       <div class="report-check-item">
         <input type="checkbox" class="report-check-box">
-        <div class="report-check-text" data-placeholder="점검 항목을 입력하세요"><br></div>
+        <div class="report-check-text" data-placeholder="점검 항목을 입력하세요" data-empty="true"><br></div>
       </div>
     `;
     insertHtmlBlockAtCursor(html, '.report-check-text');
@@ -2856,7 +2893,11 @@
     const contentClone = editor.cloneNode(true);
     contentClone.removeAttribute('contenteditable');
     contentClone.querySelectorAll('[contenteditable]').forEach(el => el.removeAttribute('contenteditable'));
-    contentClone.querySelectorAll('[data-placeholder]').forEach(el => el.removeAttribute('data-placeholder'));
+    contentClone.querySelectorAll('[data-placeholder]').forEach(el => {
+      el.removeAttribute('data-placeholder');
+      el.removeAttribute('data-empty');
+      el.classList.remove('is-composing');
+    });
     contentClone.querySelectorAll('img.selected-media').forEach(img => img.classList.remove('selected-media'));
     contentClone.querySelectorAll('.table-cell-selected').forEach(cell => cell.classList.remove('table-cell-selected'));
 
@@ -3342,11 +3383,35 @@
       let pendingShiftEnterNextLi = null;
       let shiftEnterHandledInBeforeInput = false;
 
+      editor.addEventListener('compositionstart', () => {
+        editor.classList.add('is-composing');
+        const phBlock = getActivePlaceholderBlock(editor);
+        if (phBlock) {
+          phBlock.removeAttribute('data-empty');
+          phBlock.classList.add('is-composing');
+        }
+      });
+
+      editor.addEventListener('compositionend', () => {
+        editor.classList.remove('is-composing');
+        editor.querySelectorAll('.is-composing').forEach(el => el.classList.remove('is-composing'));
+        syncBlockPlaceholderStates(editor);
+      });
+
       editor.addEventListener('beforeinput', (e) => {
-        if (pendingShiftEnterLi && (e.inputType === 'insertParagraph' || e.inputType === 'insertLineBreak')) {
+        if (e.inputType && e.inputType.startsWith('insert')) {
+          const phBlock = getActivePlaceholderBlock(editor);
+          if (phBlock) {
+            phBlock.removeAttribute('data-empty');
+          }
+        }
+
+        const softBox = getActiveSoftBreakBox(editor);
+        if ((pendingShiftEnterLi || softBox) && (e.inputType === 'insertParagraph' || e.inputType === 'insertLineBreak')) {
           e.preventDefault();
           shiftEnterHandledInBeforeInput = true;
           insertSoftLineBreakAtCursor(editor);
+          syncBlockPlaceholderStates(editor);
         }
       });
 
@@ -3361,54 +3426,62 @@
         const code = e.code || '';
         const keyLower = (e.key || '').toLowerCase();
 
-        // 0. Shift + Enter : 말머리 기호(li) 등 내부에서 새 말머리를 생성하지 않고 들여쓰기된 줄바꿈(<br>) 삽입
-        if (e.key === 'Enter' && e.shiftKey && !isCmdOrCtrl && !e.altKey) {
+        // 일반 문자 키를 누르는 즉시 빈 블록의 플레이스홀더 숨김
+        if (!isCmdOrCtrl && !e.altKey && (e.key.length === 1 || e.keyCode === 229)) {
+          const phBlock = getActivePlaceholderBlock(editor);
+          if (phBlock) phBlock.removeAttribute('data-empty');
+        }
+
+        // 0. 인용구(blockquote) 및 요약박스(.report-callout) 안에서는 일반 Enter도 새 박스 생성이 아닌 박스 내 줄바꿈(<br>)으로 동작,
+        //    일반 본문/목록(li)에서는 Shift + Enter 시 줄바꿈(<br>) 삽입
+        const softBreakBox = (!isCmdOrCtrl && !e.altKey && e.key === 'Enter') ? getActiveSoftBreakBox(editor) : null;
+        if (e.key === 'Enter' && (e.shiftKey || softBreakBox) && !isCmdOrCtrl && !e.altKey) {
           const sel = window.getSelection();
           const anchorEl = sel && sel.anchorNode
             ? (sel.anchorNode.nodeType === Node.ELEMENT_NODE ? sel.anchorNode : sel.anchorNode.parentElement)
             : null;
           const currentLi = anchorEl && anchorEl.closest ? anchorEl.closest('li') : null;
+          const targetContainer = softBreakBox || currentLi;
 
-          // 한글 조합 중(isComposing / keyCode 229)에 Shift+Enter를 누른 경우:
-          // 브라우저가 조합 완료와 함께 새 <li>로 쪼개버리는 현상을 방지 및 즉시 병합 복구
+          // 한글 조합 중(isComposing / keyCode 229)에 Enter를 누른 경우:
+          // 브라우저가 조합 완료와 함께 새 블록(blockquote / div / li)으로 쪼개버리는 현상을 방지 및 즉시 병합 복구
           if (e.isComposing || e.keyCode === 229) {
-            pendingShiftEnterLi = currentLi || editor;
-            pendingShiftEnterNextLi = currentLi ? currentLi.nextElementSibling : null;
+            pendingShiftEnterLi = targetContainer || editor;
+            pendingShiftEnterNextLi = targetContainer ? targetContainer.nextElementSibling : null;
             shiftEnterHandledInBeforeInput = false;
             e.preventDefault();
 
             setTimeout(() => {
-              const targetLi = currentLi;
+              const targetBlock = targetContainer;
               pendingShiftEnterLi = null;
 
               if (shiftEnterHandledInBeforeInput) {
                 shiftEnterHandledInBeforeInput = false;
+                syncBlockPlaceholderStates(editor);
                 return;
               }
 
-              // 만약 브라우저 IME가 강제로 새 <li>를 생성해 분리시켰다면 다시 이전 <li> 내부의 <br> 뒤로 병합
-              if (targetLi && targetLi.parentNode && targetLi.nextElementSibling !== pendingShiftEnterNextLi) {
-                const splitLi = targetLi.nextElementSibling;
-                if (splitLi && splitLi.tagName === 'LI') {
-                  // targetLi 끝에 불필요한 빈 <br> 정리 후 줄바꿈 <br> 삽입
+              // 만약 브라우저 IME가 강제로 새 블록(동일 태그)을 생성해 분리시켰다면 다시 이전 블록 내부의 <br> 뒤로 병합
+              if (targetBlock && targetBlock.parentNode && targetBlock.nextElementSibling !== pendingShiftEnterNextLi) {
+                const splitBlock = targetBlock.nextElementSibling;
+                if (splitBlock && splitBlock.tagName === targetBlock.tagName) {
                   const br = document.createElement('br');
-                  targetLi.appendChild(br);
+                  targetBlock.appendChild(br);
 
                   const movedNodes = [];
-                  while (splitLi.firstChild) {
-                    const child = splitLi.firstChild;
-                    targetLi.appendChild(child);
+                  while (splitBlock.firstChild) {
+                    const child = splitBlock.firstChild;
+                    targetBlock.appendChild(child);
                     movedNodes.push(child);
                   }
-                  splitLi.remove();
+                  splitBlock.remove();
 
-                  // 병합 후 커서가 아랫줄에 보이도록 보조 <br> 확인
                   const hasVisibleMoved = movedNodes.some(n =>
                     (n.nodeType === Node.TEXT_NODE && n.textContent.length > 0) ||
                     (n.nodeType === Node.ELEMENT_NODE && n.tagName !== 'BR')
                   );
                   if (!hasVisibleMoved && (!br.nextSibling || br.nextSibling.tagName !== 'BR')) {
-                    targetLi.appendChild(document.createElement('br'));
+                    targetBlock.appendChild(document.createElement('br'));
                   }
 
                   const s = window.getSelection();
@@ -3419,21 +3492,22 @@
                     s.removeAllRanges();
                     s.addRange(r);
                   }
+                  syncBlockPlaceholderStates(editor);
                   saveEditorSelection();
                   scheduleAutoSave();
                   return;
                 }
               }
 
-              // 새 <li>로 쪼개지지 않고 기본 동작만 막힌 경우 커서 위치에 <br> 삽입
               insertSoftLineBreakAtCursor(editor);
+              syncBlockPlaceholderStates(editor);
             }, 0);
             return;
           }
 
-          // 일반(영문 또는 한글 조합 완료 상태) Shift + Enter
           e.preventDefault();
           insertSoftLineBreakAtCursor(editor);
+          syncBlockPlaceholderStates(editor);
           return;
         }
 
@@ -3564,6 +3638,7 @@
       });
 
       editor.addEventListener('input', () => {
+        syncBlockPlaceholderStates(editor);
         saveEditorSelection();
         updateToolbarActiveState();
         scheduleAutoSave();
@@ -3646,6 +3721,13 @@
           if (tableBar) tableBar.classList.add('show');
         } else {
           hideContextBars();
+          // 빈 요약박스/인용구/체크박스를 클릭했을 때 항상 가장 왼쪽(시작 지점)에 커서가 놓이도록 보정
+          const emptyPh = e.target.closest && e.target.closest('[data-placeholder][data-empty="true"]');
+          if (emptyPh && emptyPh !== editor && editor.contains(emptyPh)) {
+            focusEditableBlockStart(editor, emptyPh);
+            saveEditorSelection();
+            return;
+          }
           // 문서 맨 아래 이미지/표/박스 하단 여백을 터치했을 때 항상 새 줄에 커서가 들어가도록 보장
           const lastChild = editor.lastElementChild;
           if (lastChild && e.clientY > lastChild.getBoundingClientRect().bottom - 4) {

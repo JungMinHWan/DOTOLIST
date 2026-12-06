@@ -4301,6 +4301,12 @@ function initAllHeaderRichSketchSupport() {
     ['keyup', 'mouseup', 'input'].forEach((evt) => {
       el.addEventListener(evt, () => saveHeaderNoteCursorSelection(type));
     });
+    el.addEventListener('compositionstart', () => {
+      el.classList.add('is-composing');
+    });
+    el.addEventListener('compositionend', () => {
+      el.classList.remove('is-composing');
+    });
     el.addEventListener('touchend', () => {
       setTimeout(() => saveHeaderNoteCursorSelection(type), 30);
     }, { passive: true });
