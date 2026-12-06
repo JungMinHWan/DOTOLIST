@@ -554,3 +554,90 @@ html.rdr-lock, html.rdr-lock body { overflow: hidden !important; }
 .rdr-wp-form .rdr-btn { flex-shrink: 0; white-space: nowrap; height: 52px; }
 .rdr-wp-input { flex: 1; min-width: 0; }
 .rdr-wp-input::placeholder { font-family: var(--r-ui); font-size: 15px; letter-spacing: 0; color: var(--r-ink-3); }
+
+/* ---------- v1.8: 뷰어 오디오북 컨트롤 바 ---------- */
+.rdr-icon-btn.rdr-icon-on {
+  background: var(--r-green-soft);
+  color: var(--r-green-dark) !important;
+}
+
+.rdr-audiobar {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(36px + env(safe-area-inset-bottom, 0px));
+  z-index: 5;
+  max-width: 440px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid var(--r-line);
+  border-radius: 999px;
+  box-shadow: 0 10px 28px rgba(46, 42, 36, 0.16);
+  animation: rdr-up 0.18s ease;
+}
+
+.rdr-ab-nav {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+}
+
+.rdr-ab-play {
+  width: 42px;
+  height: 42px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--r-green);
+  color: #ffffff !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(63, 125, 90, 0.28);
+}
+
+.rdr-ab-play:hover,
+.rdr-ab-play:active {
+  background: var(--r-green-dark);
+}
+
+.rdr-ab-sep {
+  width: 1px;
+  height: 20px;
+  background: var(--r-line);
+  flex-shrink: 0;
+}
+
+.rdr-ab-pill {
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--r-line);
+  background: var(--r-paper);
+  color: var(--r-ink-2) !important;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.rdr-ab-pill:hover,
+.rdr-ab-pill:active {
+  background: var(--r-beige);
+  color: var(--r-ink) !important;
+}
+
+.rdr-ab-close {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+}
+
