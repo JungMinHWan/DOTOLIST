@@ -1,4 +1,4 @@
-const CACHE_NAME = 'todo-list-cache-v63';
+const CACHE_NAME = 'todo-list-cache-v64';
 
 // 설치 단계: 대기 없이 즉시 활성화
 self.addEventListener('install', (event) => {
@@ -19,8 +19,11 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// 페치 단계: 실시간 Supabase API 연결을 방해하지 않는 심플 패스스루
+// 페치 단계: POST 및 서버 함수 요청은 서비스 워커를 거치지 않고 브라우저가 직접 처리
 self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET' || event.request.url.includes('/.netlify/functions/')) {
+    return;
+  }
   event.respondWith(
     fetch(event.request).catch(() => {
       return caches.match(event.request);

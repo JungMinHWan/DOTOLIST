@@ -23,13 +23,15 @@ const SUPABASE_ANON_KEY =
   'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InhlYXdxbm51Z3l0YWJtYWl4cmN2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzUzMjk4NTksImV4cCI6MjA5MDkwNTg1OX0.KP98q2ZXDFd_DypgCx9eA0sC7IcS60D0LmOEFDhXFWM';
 
 const VOICES = {
-  'en-female': 'Microsoft Server Speech Text to Speech Voice (en-US, AvaMultilingualNeural)',
-  'en-male': 'Microsoft Server Speech Text to Speech Voice (en-US, AndrewMultilingualNeural)',
+  'en-female': 'Microsoft Server Speech Text to Speech Voice (en-US, JennyNeural)',
+  'en-male': 'Microsoft Server Speech Text to Speech Voice (en-US, GuyNeural)',
   'ko-female': 'Microsoft Server Speech Text to Speech Voice (ko-KR, SunHiNeural)',
   'ko-male': 'Microsoft Server Speech Text to Speech Voice (ko-KR, InJoonNeural)'
 };
 
 let clockSkewSeconds = 0;
+const verifiedTokens = new Map();
+const VERIFY_TTL_MS = 10 * 60 * 1000;
 
 // ---------------- Sec-MS-GEC v2 (BigInt 64-bit exact port) ----------------
 const U32 = 0xFFFFFFFFn;
@@ -291,7 +293,7 @@ function formatVoiceName(v) {
   return `Microsoft Server Speech Text to Speech Voice (${lang}-${region}, ${name})`;
 }
 
-function synthesizeEdgeMp3Once(text, voiceName, timeoutMs = 8500) {
+function synthesizeEdgeMp3Once(text, voiceName, timeoutMs = 4500) {
   return new Promise((resolve, reject) => {
     const formattedVoice = formatVoiceName(voiceName);
     const connId = crypto.randomUUID().replace(/-/g, '');
@@ -311,7 +313,8 @@ function synthesizeEdgeMp3Once(text, voiceName, timeoutMs = 8500) {
       host: BASE_HOST,
       port: 443,
       servername: BASE_HOST,
-      ALPNProtocols: ['http/1.1']
+      ALPNProtocols: ['http/1.1'],
+      family: 4
     });
 
     const done = (err, resBuf) => {
@@ -461,7 +464,7 @@ function synthesizeEdgeMp3Once(text, voiceName, timeoutMs = 8500) {
           `X-Timestamp:${nowStr}\r\n` +
           'Content-Type:application/json; charset=utf-8\r\n' +
           'Path:speech.config\r\n\r\n' +
-          '{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"true"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}\r\n';
+          '{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}\r\n';
         socket.write(makeWsClientFrame(0x1, Buffer.from(configMsg, 'utf8')));
 
         const reqId = crypto.randomUUID().replace(/-/g, '');
@@ -482,7 +485,7 @@ function synthesizeEdgeMp3Once(text, voiceName, timeoutMs = 8500) {
   });
 }
 
-export async function synthesizeEdgeMp3(text, voiceName, timeoutMs = 8500) {
+export async function synthesizeEdgeMp3(text, voiceName, timeoutMs = 4500) {
   try {
     return await synthesizeEdgeMp3Once(text, voiceName, timeoutMs);
   } catch (err) {
@@ -497,11 +500,18 @@ async function verifyUser(req) {
   const auth = req.headers.get('authorization') || '';
   const m = auth.match(/^Bearer\s+(.+)$/i);
   if (!m) return false;
+  const token = m[1].trim();
+  if (!token) return false;
+  const cachedExp = verifiedTokens.get(token);
+  if (cachedExp && cachedExp > Date.now()) return true;
   try {
     const res = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
-      headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${m[1]}` }
+      headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${token}` }
     });
-    return res.ok;
+    if (!res.ok) return false;
+    if (verifiedTokens.size > 200) verifiedTokens.clear();
+    verifiedTokens.set(token, Date.now() + VERIFY_TTL_MS);
+    return true;
   } catch {
     return false;
   }
@@ -541,10 +551,12 @@ export default async (req) => {
 
   try {
     const mp3Buffer = await synthesizeEdgeMp3(text, voiceName);
-    return new Response(mp3Buffer, {
+    const bodyBytes = new Uint8Array(mp3Buffer.buffer, mp3Buffer.byteOffset, mp3Buffer.byteLength);
+    return new Response(bodyBytes, {
       status: 200,
       headers: {
         'Content-Type': 'audio/mpeg',
+        'Content-Length': String(bodyBytes.byteLength),
         'Cache-Control': 'private, max-age=86400'
       }
     });

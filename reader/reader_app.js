@@ -116,7 +116,7 @@
       const link = document.createElement('link');
       link.id = 'rdr-styles-link';
       link.rel = 'stylesheet';
-      link.href = 'reader/reader.css?v=1.9';
+      link.href = 'reader/reader.css?v=2.0';
       document.head.appendChild(link);
     }
 
@@ -905,11 +905,6 @@
     renderListen();
     const it = L.items[L.idx];
     const steps = stepsFor(it);
-    // 다음 단계 및 다음 문장 미리 합성 요청 (화면 꺼짐 시 끊김 방지)
-    steps.slice(1, 4).forEach((s) => TTS.prefetch(s.text, { lang: s.lang }));
-    if (L.items[L.idx + 1]) {
-      stepsFor(L.items[L.idx + 1]).slice(0, 2).forEach((s) => TTS.prefetch(s.text, { lang: s.lang }));
-    }
     let k = 0;
     const nextStep = () => {
       if (token !== L.token) return;
@@ -918,11 +913,19 @@
         setTimeout(() => finishItem(token), endGap);
         return;
       }
-      const st = steps[k++];
-      if (steps[k + 2]) TTS.prefetch(steps[k + 2].text, { lang: steps[k + 2].lang });
+      const curIdx = k++;
+      const st = steps[curIdx];
       TTS.speak(st.text, {
         rate: st.lang === 'ko' ? 1.0 : S.rate,
         lang: st.lang,
+        onstart: () => {
+          if (token !== L.token) return;
+          // 현재 단계 음성이 재생을 시작한 뒤에 다음 단계들을 미리 합성
+          steps.slice(curIdx + 1, curIdx + 3).forEach((s) => TTS.prefetch(s.text, { lang: s.lang }));
+          if (curIdx >= steps.length - 1 && L.items[L.idx + 1]) {
+            stepsFor(L.items[L.idx + 1]).slice(0, 2).forEach((s) => TTS.prefetch(s.text, { lang: s.lang }));
+          }
+        },
         onend: () => {
           if (token !== L.token) return;
           if (document.visibilityState === 'hidden') nextStep();
@@ -2365,15 +2368,6 @@
     const cur = AB.sentences[AB.idx];
     if (!cur) { pauseAudioBook(); return; }
 
-    // 다음 3문장 미리 합성 요청 (화면 꺼짐 상태에서 끊김 없이 바로 재생되도록)
-    for (let look = 1; look <= 3; look++) {
-      const ahead = AB.sentences[AB.idx + look];
-      if (ahead && ahead.text) TTS.prefetch(ahead.text);
-    }
-    if (AB.idx >= AB.sentences.length - 2) {
-      preloadNextChapterAudio(AB.sectionIndex + 1);
-    }
-
     if (document.visibilityState === 'hidden') {
       // 화면이 꺼져 있을 때는 렌더링 대기 없이 진행 위치만 저장하고 즉시 다음 문장을 재생
       AB.deferredSync = {
@@ -2398,8 +2392,20 @@
       if (cur.cfi) setAudioHighlight(cur.cfi);
     }
 
+    const activeIdx = AB.idx;
     TTS.speak(cur.text, {
       rate: S.rate,
+      onstart: () => {
+        if (token !== AB.token || !AB.playing) return;
+        // 현재 문장 소리가 먼저 나기 시작한 뒤에 다음 2문장을 순차적으로 미리 합성
+        for (let look = 1; look <= 2; look++) {
+          const ahead = AB.sentences[activeIdx + look];
+          if (ahead && ahead.text) TTS.prefetch(ahead.text);
+        }
+        if (activeIdx >= AB.sentences.length - 2) {
+          preloadNextChapterAudio(AB.sectionIndex + 1);
+        }
+      },
       onend: () => {
         if (token !== AB.token || !AB.playing) return;
         if (cur.cfi) AB.lastReadCfi = cur.cfi;
@@ -3469,7 +3475,7 @@
       const link = document.createElement('link');
       link.id = 'rdr-styles-link';
       link.rel = 'stylesheet';
-      link.href = 'reader/reader.css?v=1.9';
+      link.href = 'reader/reader.css?v=2.0';
       document.head.appendChild(link);
     }
     return true;

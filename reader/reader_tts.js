@@ -2,18 +2,17 @@
  * 원서 리더 TTS
  *
  * 1) 기본 제공자(neuralProvider):
- *    - /.netlify/functions/reader-tts 에서 실제 자연스러운 신경망 남성/여성 MP3 음성을 받아
- *      단일 HTML5 <audio> 요소로 재생한다.
+ *    - /.netlify/functions/reader-tts 에서 실제 자연스러운 신경망 남성(Guy) / 여성(Jenny) 및
+ *      한국어 남성(InJoon) / 여성(SunHi) MP3 음성을 받아 단일 HTML5 <audio> 요소로 재생한다.
  *    - 갤럭시 측면 전원 버튼으로 화면을 꺼도(visibilityState === 'hidden') 백그라운드 및
  *      잠금화면 미디어 컨트롤과 함께 끊김 없이 연속 재생된다.
- *    - 다음 문장 미리 받기(prefetch)와 메모리 캐시로 문장 간 전환 지연을 없앤다.
+ *    - 현재 읽을 문장을 최우선으로 합성하고, 재생이 시작된 뒤 다음 문장을 순차 미리 받기(prefetch)한다.
  *
  * 2) 보조 제공자(browserProvider):
  *    - 오프라인 상태이거나 서버 연결이 불가능할 때 브라우저 내장 SpeechSynthesis 로 자동 전환한다.
  */
 (function () {
   const TTS_ENDPOINT = '/.netlify/functions/reader-tts';
-  const SILENT_WAV = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
   const MAX_CACHE_ENTRIES = 90;
 
   const synth = window.speechSynthesis;
@@ -28,14 +27,49 @@
   if (audioEl) {
     audioEl.preload = 'auto';
     audioEl.playsInline = true;
+    audioEl.volume = 1.0;
+    audioEl.muted = false;
   }
   let audioUnlocked = false;
+  let unlockPromise = Promise.resolve();
+  let silentWavUrl = null;
   let activeObjectUrl = null;
   let neuralUnavailableUntil = 0;
 
-  // 메모리 캐시 (key -> Blob) 및 진행 중 요청 공유 (key -> Promise<Blob>)
+  // 메모리 캐시 (key -> Blob), 진행 중 요청 공유 (key -> Promise<Blob>), 순차 프리페치 큐
   const blobCache = new Map();
   const inflight = new Map();
+  let foregroundFetchCount = 0;
+  const prefetchQueue = [];
+  let prefetchRunning = false;
+
+  /** 안드로이드 Chrome MediaCodec 이 100% 정상 디코딩하는 표준 44바이트 RIFF PCM 무음 WAV (8kHz, 16-bit mono, 50ms) */
+  function getSilentWavUrl() {
+    if (silentWavUrl) return silentWavUrl;
+    const sampleRate = 8000;
+    const numSamples = 400; // 50ms
+    const dataSize = numSamples * 2;
+    const buf = new ArrayBuffer(44 + dataSize);
+    const view = new DataView(buf);
+    const writeStr = (off, str) => {
+      for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i));
+    };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + dataSize, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);           // 표준 PCM fmt 청크 크기 = 16
+    view.setUint16(20, 1, true);            // AudioFormat = 1 (Linear PCM)
+    view.setUint16(22, 1, true);            // NumChannels = 1 (Mono)
+    view.setUint32(24, sampleRate, true);   // SampleRate = 8000
+    view.setUint32(28, sampleRate * 2, true); // ByteRate = 16000
+    view.setUint16(32, 2, true);            // BlockAlign = 2
+    view.setUint16(34, 16, true);           // BitsPerSample = 16
+    writeStr(36, 'data');
+    view.setUint32(40, dataSize, true);
+    silentWavUrl = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+    return silentWavUrl;
+  }
 
   function revokeActiveUrl() {
     if (activeObjectUrl) {
@@ -56,16 +90,27 @@
     } catch (e) { /* noop */ }
   }
 
-  function unlockAudioSync() {
-    if (!audioEl || audioUnlocked) return;
+  /**
+   * 사용자 탭 제스처 안에서 동기적으로 호출하여 모바일 브라우저 오디오 재생 권한을 잠금 해제한다.
+   * 무음 WAV 재생이 끝날 때까지 unlockPromise 로 대기한 뒤 실제 MP3 src 를 교체하므로 AbortError 가 발생하지 않는다.
+   */
+  function ensureAudioUnlockedSync() {
+    if (!audioEl || audioUnlocked) return Promise.resolve();
     try {
       audioEl.onended = null;
       audioEl.onerror = null;
-      audioEl.src = SILENT_WAV;
+      audioEl.muted = false;
+      audioEl.src = getSilentWavUrl();
       const p = audioEl.play();
+      if (p && typeof p.then === 'function') {
+        unlockPromise = p
+          .then(() => { audioUnlocked = true; })
+          .catch((err) => { console.warn('[ReaderTTS] audio unlock skipped:', err && err.message); });
+        return unlockPromise;
+      }
       audioUnlocked = true;
-      if (p && typeof p.catch === 'function') p.catch(() => { audioUnlocked = false; });
     } catch (e) { /* noop */ }
+    return Promise.resolve();
   }
 
   async function getAccessToken() {
@@ -74,7 +119,14 @@
       const sb = typeof supabaseClient !== 'undefined' ? supabaseClient : window.supabaseClient;
       if (!sb || !sb.auth) return null;
       const { data } = await sb.auth.getSession();
-      return (data && data.session && data.session.access_token) || null;
+      if (data && data.session && data.session.access_token) {
+        return data.session.access_token;
+      }
+      if (typeof sb.auth.refreshSession === 'function') {
+        const refreshed = await sb.auth.refreshSession();
+        return (refreshed && refreshed.data && refreshed.data.session && refreshed.data.session.access_token) || null;
+      }
+      return null;
     } catch (e) {
       return null;
     }
@@ -97,7 +149,7 @@
     const token = await getAccessToken();
     if (!token) throw new Error('no-auth');
     const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), 11000) : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 9500) : null;
     try {
       const res = await fetch(TTS_ENDPOINT, {
         method: 'POST',
@@ -117,7 +169,25 @@
     }
   }
 
-  function fetchMp3Blob(piece, lang, g) {
+  function drainPrefetchQueue() {
+    if (prefetchRunning || foregroundFetchCount > 0 || !prefetchQueue.length) return;
+    const job = prefetchQueue.shift();
+    if (!job) return;
+    const key = cacheKey(job.piece, job.lang, job.g);
+    if (blobCache.has(key) || inflight.has(key)) {
+      drainPrefetchQueue();
+      return;
+    }
+    prefetchRunning = true;
+    fetchMp3Blob(job.piece, job.lang, job.g, false)
+      .catch(() => {})
+      .finally(() => {
+        prefetchRunning = false;
+        drainPrefetchQueue();
+      });
+  }
+
+  function fetchMp3Blob(piece, lang, g, isForeground = false) {
     const key = cacheKey(piece, lang, g);
     if (blobCache.has(key)) {
       const hit = blobCache.get(key);
@@ -126,6 +196,8 @@
     }
     if (inflight.has(key)) return inflight.get(key);
 
+    if (isForeground) foregroundFetchCount += 1;
+
     const p = (async () => {
       try {
         const blob = await requestMp3Once(piece, lang, g);
@@ -133,12 +205,15 @@
         return blob;
       } catch (firstErr) {
         if (navigator.onLine === false) throw firstErr;
-        // 일시적 네트워크 흔들림 대비 1회 재시도
         const blob = await requestMp3Once(piece, lang, g);
         rememberBlob(key, blob);
         return blob;
       } finally {
         inflight.delete(key);
+        if (isForeground) {
+          foregroundFetchCount = Math.max(0, foregroundFetchCount - 1);
+          drainPrefetchQueue();
+        }
       }
     })();
 
@@ -200,7 +275,6 @@
     else synth.onvoiceschanged = loadVoices;
   }
 
-  // 긴 문장 분할 (브라우저 TTS는 180자, 신경망 MP3 TTS는 자연스러운 억양을 위해 700자 단위)
   function chunk(text, max = 180) {
     const clean = String(text || '').replace(/\s+/g, ' ').trim();
     if (clean.length <= max) return clean ? [clean] : [];
@@ -303,17 +377,16 @@
         return;
       }
 
-      unlockAudioSync();
-
       const lang = opts.lang === 'ko' ? 'ko' : 'en';
       const g = opts.gender === 'male' || opts.gender === 'female' ? opts.gender : gender;
+      const firstKey = cacheKey(pieces[0], lang, g);
+      const firstCached = blobCache.has(firstKey);
+
+      // 첫 조각이 캐시에 없을 때만 표준 무음 WAV 로 사용자 탭 제스처 안에서 오디오 잠금 해제
+      const waitForUnlock = firstCached ? Promise.resolve() : ensureAudioUnlockedSync();
+
       let started = false;
       let idx = 0;
-
-      // 조각이 여러 개면 뒤쪽 조각도 미리 요청
-      for (let k = 1; k < pieces.length; k++) {
-        fetchMp3Blob(pieces[k], lang, g).catch(() => {});
-      }
 
       const playNextPiece = async () => {
         if (token !== queueToken) return;
@@ -325,11 +398,15 @@
         const piece = pieces[idx++];
         let blob;
         try {
-          blob = await fetchMp3Blob(piece, lang, g);
+          const res = await Promise.all([
+            fetchMp3Blob(piece, lang, g, true),
+            idx === 1 ? waitForUnlock : Promise.resolve()
+          ]);
+          blob = res[0];
         } catch (err) {
+          console.warn('[ReaderTTS] neural fetch failed:', err && err.message);
           if (token !== queueToken) return;
-          // 네트워크/서버 오류 시 20초간 브라우저 TTS 폴백 (단, 화면이 켜져 있을 때만)
-          neuralUnavailableUntil = Date.now() + 20000;
+          neuralUnavailableUntil = Date.now() + 15000;
           if (document.visibilityState !== 'hidden' && browserProvider.isSupported()) {
             const remainText = [piece, ...pieces.slice(idx)].join(' ');
             browserProvider.speakWithToken(token, remainText, {
@@ -344,6 +421,13 @@
 
         if (token !== queueToken) return;
 
+        // 현재 조각 재생이 준비된 뒤 나머지 긴 문장 조각만 큐에 등록
+        if (idx === 1 && pieces.length > 1) {
+          for (let k = 1; k < pieces.length; k++) {
+            this.prefetch(pieces[k], { lang, gender: g });
+          }
+        }
+
         revokeActiveUrl();
         const url = URL.createObjectURL(blob);
         activeObjectUrl = url;
@@ -353,30 +437,33 @@
           playNextPiece();
         };
         audioEl.onerror = (e) => {
+          console.warn('[ReaderTTS] audio element error:', audioEl.error);
           if (token !== queueToken) return;
           revokeActiveUrl();
           opts.onerror && opts.onerror(e);
         };
 
+        audioEl.muted = false;
         audioEl.src = url;
         applyAudioRate(opts.rate || 1.0);
 
-        if (!started) {
-          started = true;
-          opts.onstart && opts.onstart();
-        }
-
         try {
           await audioEl.play();
+          audioUnlocked = true;
           applyAudioRate(opts.rate || 1.0);
+          if (!started) {
+            started = true;
+            opts.onstart && opts.onstart();
+          }
         } catch (playErr) {
+          console.warn('[ReaderTTS] audio.play() failed:', playErr && playErr.message);
           if (token !== queueToken) return;
           if (document.visibilityState !== 'hidden' && browserProvider.isSupported()) {
             stopAudioEl();
             const remainText = [piece, ...pieces.slice(idx)].join(' ');
             browserProvider.speakWithToken(token, remainText, {
               ...opts,
-              onstart: null
+              onstart: started ? null : opts.onstart
             });
             return;
           }
@@ -393,14 +480,25 @@
       const lang = opts.lang === 'ko' ? 'ko' : 'en';
       const g = opts.gender === 'male' || opts.gender === 'female' ? opts.gender : gender;
       for (const piece of pieces) {
-        fetchMp3Blob(piece, lang, g).catch(() => {});
+        const key = cacheKey(piece, lang, g);
+        if (blobCache.has(key) || inflight.has(key)) continue;
+        if (!prefetchQueue.some((j) => j.piece === piece && j.lang === lang && j.g === g)) {
+          if (prefetchQueue.length >= 6) prefetchQueue.shift();
+          prefetchQueue.push({ piece, lang, g });
+        }
       }
+      drainPrefetchQueue();
+    },
+    setGender(g) {
+      // 성별을 바꾸면 이전 성별의 대기 중 프리페치는 비워 새 목소리를 즉시 우선 합성
+      prefetchQueue.length = 0;
     },
     setRate(rate) {
       applyAudioRate(rate);
     },
     stop() {
       queueToken++;
+      prefetchQueue.length = 0;
       stopAudioEl();
       if (synth) { try { synth.cancel(); } catch (e) { /* noop */ } }
     }
@@ -417,9 +515,9 @@
     getGender: () => gender,
     setGender(g) {
       gender = g === 'male' ? 'male' : 'female';
+      if (typeof provider.setGender === 'function') provider.setGender(gender);
       try { localStorage.setItem('rdr-voice', gender); } catch (e) { /* noop */ }
     },
-    /** 신경망 TTS 사용 가능 시 남성·여성·한국어 음성이 모두 실제 자연스러운 목소리로 제공됨 */
     hasGender: (g) => (provider === neuralProvider && canUseNeural() ? true : !pick(g).approx),
     hasKorean: () => {
       if (provider === neuralProvider && canUseNeural()) return true;
@@ -428,7 +526,7 @@
     },
     voiceName: () => {
       if (provider === neuralProvider && canUseNeural()) {
-        return gender === 'male' ? 'Andrew Neural' : 'Ava Neural';
+        return gender === 'male' ? 'Guy Neural' : 'Jenny Neural';
       }
       const p = pick(gender);
       return p.voice ? p.voice.name : '';
