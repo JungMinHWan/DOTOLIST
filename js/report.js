@@ -75,6 +75,187 @@
     return div.innerHTML;
   }
 
+  const TOOLBAR_CUSTOM_SIZES = new Set(['13px', '18px', '22px', '26px']);
+
+  // 레거시 <font> 태그를 표준 <span>으로 변환 (외부 복사본 및 execCommand 잔재 정리)
+  function convertLegacyFontTags(rootEl) {
+    if (!rootEl) return;
+    Array.from(rootEl.querySelectorAll('font')).forEach(fontEl => {
+      const span = document.createElement('span');
+      if (fontEl.getAttribute('style')) {
+        span.setAttribute('style', fontEl.getAttribute('style'));
+      }
+      const colorAttr = fontEl.getAttribute('color');
+      if (colorAttr && !span.style.color) {
+        span.style.color = colorAttr;
+      }
+      while (fontEl.firstChild) {
+        span.appendChild(fontEl.firstChild);
+      }
+      if (fontEl.parentNode) {
+        fontEl.parentNode.replaceChild(span, fontEl);
+      }
+    });
+  }
+
+  // 커서/IME 조합을 깨뜨리지 않고 인라인 글꼴·크기 오염 속성만 제자리(in-place)에서 제거
+  function cleanInlineTypographyStylesInPlace(rootEl, options = {}) {
+    if (!rootEl) return;
+    const preserveCustomSizes = options.preserveCustomSizes !== false;
+    const keepHeadingSizes = Boolean(options.keepHeadingSizes);
+
+    rootEl.querySelectorAll('*').forEach(el => {
+      if (el.hasAttribute('data-report-sel-marker')) return;
+      const tag = el.tagName;
+      if (tag === 'SVG' || tag === 'PATH' || tag === 'RECT' || tag === 'CIRCLE' || tag === 'LINE' || tag === 'POLYLINE' || tag === 'IMG' || tag === 'INPUT') {
+        return;
+      }
+      if (!el.getAttribute('style')) return;
+
+      el.style.removeProperty('font-family');
+      el.style.removeProperty('line-height');
+      el.style.removeProperty('letter-spacing');
+      el.style.removeProperty('word-spacing');
+      el.style.removeProperty('font-variant');
+      el.style.removeProperty('-webkit-text-size-adjust');
+      el.style.removeProperty('text-size-adjust');
+
+      const rawSize = (el.style.fontSize || '').trim().toLowerCase();
+      if (rawSize) {
+        const inHeading = Boolean(el.closest('h1, h2, h3, h4, h5, h6'));
+        const inTableCell = Boolean(el.closest('td, th'));
+        if (inHeading) {
+          if (!keepHeadingSizes) {
+            el.style.removeProperty('font-size');
+          }
+        } else if (!preserveCustomSizes) {
+          el.style.removeProperty('font-size');
+        } else if (inTableCell) {
+          if (!TOOLBAR_CUSTOM_SIZES.has(rawSize) && rawSize !== '15px') {
+            el.style.removeProperty('font-size');
+          }
+        } else if (!TOOLBAR_CUSTOM_SIZES.has(rawSize)) {
+          // 본문 기본 크기(15px) 래퍼 및 외부 붙여넣기/백스페이스 병합 시 주입된 비표준 크기(14px, 14.5px, 16px, 11pt 등) 제거
+          el.style.removeProperty('font-size');
+        }
+      }
+
+      const st = el.getAttribute('style');
+      if (st !== null && !st.trim()) {
+        el.removeAttribute('style');
+      }
+    });
+  }
+
+  // 속성이 하나도 남지 않은 빈 <span> 래퍼를 안쪽부터 깔끔하게 풀어줌
+  function unwrapRedundantSpans(rootEl) {
+    if (!rootEl) return;
+    const spans = Array.from(rootEl.querySelectorAll('span')).reverse();
+    spans.forEach(sp => {
+      if (sp.hasAttribute('data-report-sel-marker')) return;
+      if (sp.attributes.length === 0 && sp.parentNode) {
+        while (sp.firstChild) {
+          sp.parentNode.insertBefore(sp.firstChild, sp);
+        }
+        sp.parentNode.removeChild(sp);
+      }
+    });
+  }
+
+  function cleanEditorTypography(rootEl, options = {}) {
+    if (!rootEl) return;
+    convertLegacyFontTags(rootEl);
+    cleanInlineTypographyStylesInPlace(rootEl, options);
+    unwrapRedundantSpans(rootEl);
+  }
+
+  // 외부(웹페이지, 카카오톡, 워드, 노션, PDF 등)에서 복사한 HTML 붙여넣기 시 이질적인 폰트/크기/여백 스타일을 깔끔하게 정화
+  function sanitizePastedHtmlFragment(rawHtml) {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(rawHtml || '', 'text/html');
+    const body = doc.body;
+    if (!body) return '';
+
+    body.querySelectorAll('script, style, meta, link, title, xml, iframe, object, embed, applet, noscript, o\\:p').forEach(n => n.remove());
+
+    convertLegacyFontTags(body);
+
+    body.querySelectorAll('*').forEach(el => {
+      const tag = el.tagName;
+      if (tag === 'IMG') return;
+
+      // 외부 사이트의 클래스/ID 제거 (에디터 고유 클래스는 유지)
+      const keepClass =
+        el.classList.contains('report-callout') ||
+        el.classList.contains('report-callout-title') ||
+        el.classList.contains('report-callout-body') ||
+        el.classList.contains('report-check-item') ||
+        el.classList.contains('report-check-box') ||
+        el.classList.contains('report-check-text') ||
+        el.classList.contains('report-image-figure') ||
+        el.classList.contains('report-image-caption');
+      if (!keepClass) {
+        el.removeAttribute('class');
+      }
+      el.removeAttribute('id');
+
+      if (el.getAttribute('style')) {
+        const keepColor = el.style.color || '';
+        const keepBg = el.style.backgroundColor || '';
+        const keepAlign = el.style.textAlign || '';
+        const keepWeight = el.style.fontWeight || '';
+        const keepStyle = el.style.fontStyle || '';
+        const keepDeco = el.style.textDecoration || el.style.textDecorationLine || '';
+
+        el.removeAttribute('style');
+
+        // 순백색(#fff) 배경이나 기본 검정색은 문서 기본값을 덮어쓰지 않도록 제외
+        const normBg = keepBg.replace(/\s+/g, '').toLowerCase();
+        if (
+          normBg &&
+          normBg !== 'transparent' &&
+          normBg !== '#fff' &&
+          normBg !== '#ffffff' &&
+          normBg !== 'rgb(255,255,255)' &&
+          normBg !== 'rgba(255,255,255,1)' &&
+          normBg !== 'rgba(0,0,0,0)'
+        ) {
+          el.style.backgroundColor = keepBg;
+        }
+
+        const normColor = keepColor.replace(/\s+/g, '').toLowerCase();
+        if (
+          normColor &&
+          normColor !== 'windowtext' &&
+          normColor !== 'inherit' &&
+          normColor !== '#000' &&
+          normColor !== '#000000' &&
+          normColor !== '#191f28' &&
+          normColor !== 'rgb(0,0,0)' &&
+          normColor !== 'rgb(25,31,40)'
+        ) {
+          el.style.color = keepColor;
+        }
+
+        if (keepAlign && /^(left|center|right|justify)$/i.test(keepAlign) && /^(P|DIV|H[1-6]|TD|TH|LI)$/i.test(tag)) {
+          el.style.textAlign = keepAlign;
+        }
+        if (keepWeight && (keepWeight === 'bold' || parseInt(keepWeight, 10) >= 600) && tag === 'SPAN') {
+          el.style.fontWeight = '700';
+        }
+        if (keepStyle === 'italic' && tag === 'SPAN') {
+          el.style.fontStyle = 'italic';
+        }
+        if (keepDeco && /underline|line-through/i.test(keepDeco) && tag === 'SPAN') {
+          el.style.textDecoration = keepDeco;
+        }
+      }
+    });
+
+    cleanEditorTypography(body, { preserveCustomSizes: false, keepHeadingSizes: false });
+    return body.innerHTML;
+  }
+
   // 기존 일반 텍스트(줄바꿈 \n 기반)로 저장된 독서 기록/업무 매뉴얼 노트를 에디터용 HTML 문단(<p>)으로 자동 변환
   function normalizeContentToRichHtml(raw) {
     if (!raw || !String(raw).trim()) return '<p><br></p>';
@@ -469,6 +650,7 @@
       }
 
       editor.innerHTML = normalizeContentToRichHtml(initialRaw);
+      cleanEditorTypography(editor, { preserveCustomSizes: true, keepHeadingSizes: false });
       ensureTrailingEditableParagraph(editor);
       syncBlockPlaceholderStates(editor);
       bindInteractiveCheckboxes(editor);
@@ -739,6 +921,25 @@
   }
 
   // === 리치 에디터 서식 및 블록 삽입 도구 ===
+  function detectCurrentHeadingTag() {
+    const editor = document.getElementById('reportEditorContent');
+    if (!editor) return 'P';
+    const sel = window.getSelection();
+    let node = null;
+    if (sel && sel.rangeCount > 0 && editor.contains(sel.anchorNode)) {
+      node = sel.anchorNode;
+    } else if (savedSelectionRange && editor.contains(savedSelectionRange.startContainer)) {
+      node = savedSelectionRange.startContainer;
+    }
+    if (!node) return 'P';
+    const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    const heading = el && el.closest ? el.closest('h1, h2, h3') : null;
+    if (heading && editor.contains(heading)) {
+      return heading.tagName.toUpperCase();
+    }
+    return 'P';
+  }
+
   function updateToolbarActiveState() {
     const commands = [
       'bold',
@@ -759,6 +960,11 @@
         btn.classList.toggle('active', !!isActive);
       } catch (_) {}
     });
+
+    const headingSelect = document.getElementById('reportHeadingSelect');
+    if (headingSelect && document.activeElement !== headingSelect) {
+      headingSelect.value = detectCurrentHeadingTag();
+    }
   }
 
   function applyManualInlineFallback(command, range, sel) {
@@ -814,9 +1020,266 @@
     scheduleAutoSave();
   }
 
+  // DOM 변환 전후로 커서 및 드래그 선택 범위를 정확히 유지하는 마커 헬퍼
+  function insertSelectionMarkers(range) {
+    const startMarker = document.createElement('span');
+    startMarker.setAttribute('data-report-sel-marker', 'start');
+    startMarker.style.cssText = 'display:none;line-height:0;';
+
+    if (range.collapsed) {
+      const r = range.cloneRange();
+      r.insertNode(startMarker);
+      return { startMarker, endMarker: null };
+    }
+
+    const endMarker = document.createElement('span');
+    endMarker.setAttribute('data-report-sel-marker', 'end');
+    endMarker.style.cssText = 'display:none;line-height:0;';
+
+    const endRange = range.cloneRange();
+    endRange.collapse(false);
+    endRange.insertNode(endMarker);
+
+    const startRange = range.cloneRange();
+    startRange.collapse(true);
+    startRange.insertNode(startMarker);
+
+    return { startMarker, endMarker };
+  }
+
+  function restoreSelectionFromMarkers(editorEl) {
+    const startMarker = editorEl.querySelector('[data-report-sel-marker="start"]');
+    const endMarker = editorEl.querySelector('[data-report-sel-marker="end"]');
+    const sel = window.getSelection();
+    if (startMarker && sel) {
+      const nextRange = document.createRange();
+      if (endMarker && editorEl.contains(endMarker)) {
+        nextRange.setStartAfter(startMarker);
+        nextRange.setEndBefore(endMarker);
+      } else {
+        nextRange.setStartAfter(startMarker);
+        nextRange.collapse(true);
+      }
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+    }
+    editorEl.querySelectorAll('[data-report-sel-marker]').forEach(m => m.remove());
+  }
+
+  function isBlockBoundaryNode(node) {
+    if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
+    return /^(P|DIV|H[1-6]|UL|OL|LI|TABLE|BLOCKQUOTE|FIGURE|HR)$/i.test(node.tagName);
+  }
+
+  function wrapBareTopLevelInlineNodes(editorEl) {
+    const children = Array.from(editorEl.childNodes);
+    let run = [];
+
+    const flushRun = (beforeNode) => {
+      if (run.length === 0) return;
+      const hasMeaningful = run.some(n => {
+        if (n.nodeType === Node.TEXT_NODE) return n.textContent.length > 0;
+        if (n.nodeType === Node.ELEMENT_NODE) return true;
+        return false;
+      });
+      if (hasMeaningful) {
+        const p = document.createElement('p');
+        editorEl.insertBefore(p, beforeNode || run[0]);
+        run.forEach(n => p.appendChild(n));
+      } else {
+        run.forEach(n => n.remove());
+      }
+      run = [];
+    };
+
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (child.nodeType === Node.ELEMENT_NODE && child.tagName === 'BR') {
+        if (run.length > 0) {
+          flushRun(child);
+          child.remove();
+        } else {
+          const p = document.createElement('p');
+          p.appendChild(document.createElement('br'));
+          editorEl.replaceChild(p, child);
+        }
+      } else if (isBlockBoundaryNode(child)) {
+        flushRun(child);
+      } else {
+        run.push(child);
+      }
+    }
+    flushRun(null);
+  }
+
+  function isConvertibleEditorBlock(el, editorEl) {
+    if (!el || el.parentNode !== editorEl || el.nodeType !== Node.ELEMENT_NODE) return false;
+    if (!/^(P|DIV|H[1-6])$/i.test(el.tagName)) return false;
+    if (el.classList.contains('report-callout') || el.classList.contains('report-check-item')) return false;
+    return true;
+  }
+
+  // 하나의 <p>/<div> 안에 <br>로 여러 줄이 이어져 있을 때 각 줄을 개별 <p>로 분리하여 원하는 줄만 제목/본문 전환
+  function splitBlockOnDirectBr(blockEl) {
+    const directBrs = Array.from(blockEl.childNodes).filter(n => n.nodeType === Node.ELEMENT_NODE && n.tagName === 'BR');
+    if (directBrs.length === 0) return [blockEl];
+
+    const parent = blockEl.parentNode;
+    const align = blockEl.style.textAlign || '';
+    const segments = [[]];
+
+    Array.from(blockEl.childNodes).forEach(node => {
+      if (node.nodeType === Node.ELEMENT_NODE && node.tagName === 'BR') {
+        segments.push([]);
+      } else {
+        segments[segments.length - 1].push(node);
+      }
+    });
+
+    // 블록 맨 끝의 빈 보조 <br> 하나만 있는 꼬리 세그먼트는 빈 줄 증식을 막기 위해 제외
+    if (segments.length > 1 && segments[segments.length - 1].length === 0) {
+      segments.pop();
+    }
+
+    const created = [];
+    segments.forEach(segNodes => {
+      const p = document.createElement('p');
+      if (align) p.style.textAlign = align;
+      segNodes.forEach(n => p.appendChild(n));
+      const hasContent = Array.from(p.childNodes).some(n => {
+        if (n.nodeType === Node.TEXT_NODE) return n.textContent.length > 0;
+        if (n.nodeType === Node.ELEMENT_NODE && !n.hasAttribute('data-report-sel-marker')) return true;
+        return false;
+      });
+      if (!hasContent) {
+        p.appendChild(document.createElement('br'));
+      }
+      parent.insertBefore(p, blockEl);
+      created.push(p);
+    });
+
+    blockEl.remove();
+    return created;
+  }
+
+  function stripBlockInlineSizeOverrides(blockEl) {
+    if (!blockEl) return;
+    convertLegacyFontTags(blockEl);
+    blockEl.style.removeProperty('font-size');
+    blockEl.style.removeProperty('font-family');
+    blockEl.style.removeProperty('line-height');
+    blockEl.style.removeProperty('letter-spacing');
+    if (blockEl.getAttribute('style') !== null && !blockEl.getAttribute('style').trim()) {
+      blockEl.removeAttribute('style');
+    }
+    blockEl.querySelectorAll('*').forEach(el => {
+      if (el.hasAttribute('data-report-sel-marker')) return;
+      if (el.getAttribute('style')) {
+        el.style.removeProperty('font-size');
+        el.style.removeProperty('font-family');
+        el.style.removeProperty('line-height');
+        el.style.removeProperty('letter-spacing');
+        if (!el.getAttribute('style').trim()) {
+          el.removeAttribute('style');
+        }
+      }
+    });
+    unwrapRedundantSpans(blockEl);
+  }
+
   function applyHeadingFormat(tag) {
-    restoreEditorSelection(false);
-    document.execCommand('formatBlock', false, tag);
+    const targetTag = ['H1', 'H2', 'H3', 'P'].includes(String(tag || '').toUpperCase())
+      ? String(tag).toUpperCase()
+      : 'P';
+
+    const editor = document.getElementById('reportEditorContent');
+    if (!editor) return;
+
+    restoreEditorSelection(true);
+    let sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || !editor.contains(sel.anchorNode)) {
+      const fallbackP = ensureTrailingEditableParagraph(editor);
+      focusEditableBlockStart(editor, fallbackP);
+      sel = window.getSelection();
+    }
+    if (!sel || sel.rangeCount === 0) return;
+
+    const liveRange = sel.getRangeAt(0);
+    if (!editor.contains(liveRange.commonAncestorContainer)) return;
+
+    const { startMarker, endMarker } = insertSelectionMarkers(liveRange);
+    wrapBareTopLevelInlineNodes(editor);
+
+    const findTopChild = (node) => {
+      let cur = node;
+      while (cur && cur !== editor && cur.parentNode !== editor) {
+        cur = cur.parentNode;
+      }
+      return cur && cur !== editor ? cur : null;
+    };
+
+    let startBlock = findTopChild(startMarker);
+    let endBlock = endMarker ? findTopChild(endMarker) : startBlock;
+
+    // 단일 <p>/<div> 안에 <br>로 여러 줄이 들어 있는 경우 줄 단위로 먼저 분리
+    if (startBlock && isConvertibleEditorBlock(startBlock, editor) && startBlock.querySelector('br')) {
+      const wasSame = startBlock === endBlock;
+      cleanEditorTypography(startBlock, { preserveCustomSizes: true, keepHeadingSizes: false });
+      splitBlockOnDirectBr(startBlock);
+      startBlock = findTopChild(startMarker);
+      endBlock = endMarker ? findTopChild(endMarker) : startBlock;
+      if (!wasSame && endBlock && isConvertibleEditorBlock(endBlock, editor) && endBlock.querySelector('br')) {
+        cleanEditorTypography(endBlock, { preserveCustomSizes: true, keepHeadingSizes: false });
+        splitBlockOnDirectBr(endBlock);
+        endBlock = findTopChild(endMarker);
+      }
+    } else if (endBlock && endBlock !== startBlock && isConvertibleEditorBlock(endBlock, editor) && endBlock.querySelector('br')) {
+      cleanEditorTypography(endBlock, { preserveCustomSizes: true, keepHeadingSizes: false });
+      splitBlockOnDirectBr(endBlock);
+      endBlock = findTopChild(endMarker);
+    }
+
+    const targets = [];
+    if (startBlock) {
+      let cur = startBlock;
+      while (cur) {
+        if (isConvertibleEditorBlock(cur, editor)) {
+          targets.push(cur);
+        }
+        if (cur === endBlock || !endBlock) break;
+        cur = cur.nextElementSibling;
+      }
+    }
+
+    if (targets.length > 0) {
+      targets.forEach(blk => {
+        let finalBlock = blk;
+        if (blk.tagName.toUpperCase() !== targetTag) {
+          const replacement = document.createElement(targetTag.toLowerCase());
+          if (blk.style.textAlign) {
+            replacement.style.textAlign = blk.style.textAlign;
+          }
+          while (blk.firstChild) {
+            replacement.appendChild(blk.firstChild);
+          }
+          editor.replaceChild(replacement, blk);
+          finalBlock = replacement;
+        }
+        // 이전에 적용된 인라인 글자 크기(예: 전체 선택 -> 15px)가 소제목/제목 크기를 가로막지 않도록 내부 크기 오버라이드 제거
+        stripBlockInlineSizeOverrides(finalBlock);
+      });
+      restoreSelectionFromMarkers(editor);
+    } else {
+      // 표 셀이나 특수 박스 내부 등 최상위 문단이 아닌 경우 폴백
+      restoreSelectionFromMarkers(editor);
+      try {
+        document.execCommand('formatBlock', false, targetTag);
+      } catch (_) {}
+    }
+
+    const headingSelect = document.getElementById('reportHeadingSelect');
+    if (headingSelect) headingSelect.value = targetTag;
+
     saveEditorSelection();
     isInteractingWithToolbar = false;
     updateToolbarActiveState();
@@ -825,6 +1288,9 @@
 
   function applyFontSize(pxSize) {
     if (!pxSize) return;
+    const editor = document.getElementById('reportEditorContent');
+    if (!editor) return;
+
     restoreEditorSelection(true);
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0) return;
@@ -835,18 +1301,76 @@
     }
 
     document.execCommand('fontSize', false, '7');
-    const editor = document.getElementById('reportEditorContent');
-    if (editor) {
-      const fontElements = editor.querySelectorAll('font[size="7"]');
+    const fontElements = Array.from(editor.querySelectorAll('font[size="7"]'));
+
+    if (pxSize === '15px') {
+      // 기본 크기(15px) 선택 시 불필요한 <span style="font-size:15px"> 래퍼를 남기지 않고 깨끗한 기본 본문/제목 크기로 초기화
       fontElements.forEach(fontEl => {
-        const span = document.createElement('span');
-        span.style.fontSize = pxSize;
-        span.innerHTML = fontEl.innerHTML;
-        fontEl.parentNode.replaceChild(span, fontEl);
+        stripBlockInlineSizeOverrides(fontEl);
+
+        // 상위 인라인 <span>에 다른 크기가 걸려 있고 전체가 선택된 경우 상위 크기도 함께 해제
+        let anc = fontEl.parentElement;
+        let hasRemainingOuterCustomSize = false;
+        while (anc && anc !== editor && !isBlockBoundaryNode(anc)) {
+          if (anc.style && anc.style.fontSize) {
+            if ((anc.textContent || '').trim() === (fontEl.textContent || '').trim()) {
+              anc.style.removeProperty('font-size');
+              if (!anc.getAttribute('style')?.trim()) anc.removeAttribute('style');
+            } else {
+              hasRemainingOuterCustomSize = true;
+            }
+          }
+          anc = anc.parentElement;
+        }
+
+        if (hasRemainingOuterCustomSize && !fontEl.closest('h1, h2, h3, h4, h5, h6')) {
+          const resetSpan = document.createElement('span');
+          resetSpan.style.fontSize = '15px';
+          while (fontEl.firstChild) resetSpan.appendChild(fontEl.firstChild);
+          fontEl.parentNode.replaceChild(resetSpan, fontEl);
+        } else if (fontEl.parentNode) {
+          while (fontEl.firstChild) {
+            fontEl.parentNode.insertBefore(fontEl.firstChild, fontEl);
+          }
+          fontEl.parentNode.removeChild(fontEl);
+        }
       });
+      // 선택 범위 안에 포함된 제목 블록 내부의 잔여 인라인 크기도 함께 정리
+      cleanEditorTypography(editor, { preserveCustomSizes: true, keepHeadingSizes: false });
+    } else {
+      fontElements.forEach(fontEl => {
+        // 중첩된 이전 크기 <span>이나 외부 폰트 스타일을 먼저 제거해 새 크기가 100% 일관되게 적용되도록 보장
+        stripBlockInlineSizeOverrides(fontEl);
+        const parent = fontEl.parentElement;
+        if (
+          parent &&
+          parent !== editor &&
+          parent.tagName === 'SPAN' &&
+          (parent.textContent || '') === (fontEl.textContent || '') &&
+          parent.attributes.length <= 1
+        ) {
+          parent.style.fontSize = pxSize;
+          while (fontEl.firstChild) {
+            parent.insertBefore(fontEl.firstChild, fontEl);
+          }
+          parent.removeChild(fontEl);
+        } else {
+          const span = document.createElement('span');
+          span.style.fontSize = pxSize;
+          while (fontEl.firstChild) {
+            span.appendChild(fontEl.firstChild);
+          }
+          if (fontEl.parentNode) {
+            fontEl.parentNode.replaceChild(span, fontEl);
+          }
+        }
+      });
+      unwrapRedundantSpans(editor);
     }
+
     saveEditorSelection();
     isInteractingWithToolbar = false;
+    updateToolbarActiveState();
     scheduleAutoSave();
   }
 
@@ -2779,13 +3303,13 @@
     clone.querySelectorAll('.table-cell-selected').forEach(cell => cell.classList.remove('table-cell-selected'));
 
     clone.querySelectorAll('h1').forEach(el => {
-      el.style.cssText = 'font-size:22px; font-weight:800; color:#0f172a; margin:20px 0 10px; padding-bottom:6px; border-bottom:2px solid #e2e8f0;';
+      el.style.cssText = 'font-size:24px; font-weight:800; color:#0f172a; margin:20px 0 10px; padding-bottom:6px; border-bottom:2px solid #e2e8f0;';
     });
     clone.querySelectorAll('h2').forEach(el => {
-      el.style.cssText = 'font-size:18px; font-weight:800; color:#1e293b; margin:18px 0 8px; padding-left:10px; border-left:4px solid #334155;';
+      el.style.cssText = 'font-size:20px; font-weight:800; color:#1e293b; margin:18px 0 8px; padding-left:10px; border-left:4px solid #334155;';
     });
     clone.querySelectorAll('h3').forEach(el => {
-      el.style.cssText = 'font-size:16px; font-weight:700; color:#334155; margin:14px 0 6px;';
+      el.style.cssText = 'font-size:17.5px; font-weight:700; color:#1e293b; margin:14px 0 6px;';
     });
     clone.querySelectorAll('.report-callout').forEach(el => {
       el.style.cssText = 'background:#f8fafc; border:1px solid #cbd5e1; border-left:4px solid #1e293b; border-radius:6px; padding:12px 16px; margin:12px 0;';
@@ -3159,24 +3683,28 @@
     }
 
     // 툴바 명령 바인딩
-    const headingSelect = document.getElementById('reportHeadingSelect');
-    if (headingSelect) {
-      headingSelect.addEventListener('touchstart', () => {
+    const bindSelectFocusGuard = (selectEl) => {
+      if (!selectEl) return;
+      const guard = () => {
         saveEditorSelection();
         markToolbarInteraction();
-      }, { passive: true });
+      };
+      selectEl.addEventListener('pointerdown', guard);
+      selectEl.addEventListener('mousedown', guard);
+      selectEl.addEventListener('touchstart', guard, { passive: true });
+    };
+
+    const headingSelect = document.getElementById('reportHeadingSelect');
+    if (headingSelect) {
+      bindSelectFocusGuard(headingSelect);
       headingSelect.onchange = function () {
         applyHeadingFormat(this.value);
-        this.value = 'P';
       };
     }
 
     const fontSizeSelect = document.getElementById('reportFontSizeSelect');
     if (fontSizeSelect) {
-      fontSizeSelect.addEventListener('touchstart', () => {
-        saveEditorSelection();
-        markToolbarInteraction();
-      }, { passive: true });
+      bindSelectFocusGuard(fontSizeSelect);
       fontSizeSelect.onchange = function () {
         applyFontSize(this.value);
         this.value = '';
@@ -3637,7 +4165,14 @@
         }
       });
 
-      editor.addEventListener('input', () => {
+      editor.addEventListener('input', (e) => {
+        lastNonCollapsedRange = null;
+        if (!editor.classList.contains('is-composing')) {
+          const inType = (e && e.inputType) || '';
+          if (/^delete|insertFromDrop|insertFromPaste/i.test(inType)) {
+            cleanInlineTypographyStylesInPlace(editor, { preserveCustomSizes: true, keepHeadingSizes: false });
+          }
+        }
         syncBlockPlaceholderStates(editor);
         saveEditorSelection();
         updateToolbarActiveState();
@@ -3645,11 +4180,15 @@
       });
 
       editor.addEventListener('keyup', () => {
+        const s = window.getSelection();
+        if (s && s.isCollapsed) lastNonCollapsedRange = null;
         saveEditorSelection();
         updateToolbarActiveState();
       });
 
       editor.addEventListener('mouseup', () => {
+        const s = window.getSelection();
+        if (s && s.isCollapsed) lastNonCollapsedRange = null;
         saveEditorSelection();
         updateToolbarActiveState();
       });
@@ -3692,6 +4231,10 @@
       });
 
       editor.addEventListener('click', (e) => {
+        const curSel = window.getSelection();
+        if (curSel && curSel.isCollapsed) {
+          lastNonCollapsedRange = null;
+        }
         hideAllPopovers();
         if (justFinishedMultiCellDrag) {
           return;
@@ -3754,20 +4297,39 @@
         });
       }
 
-      // 클립보드 이미지 붙여넣기 지원
+      // 클립보드 이미지 및 외부 텍스트(폰트/크기 오염 자동 정화) 붙여넣기 지원
       editor.addEventListener('paste', async (e) => {
-        const items = e.clipboardData && e.clipboardData.items;
-        if (!items) return;
-        for (let i = 0; i < items.length; i++) {
-          if (items[i].type.indexOf('image') !== -1) {
-            e.preventDefault();
-            const file = items[i].getAsFile();
-            if (file) {
-              saveEditorSelection();
-              await insertImageFile(file);
+        const cd = e.clipboardData;
+        if (!cd) return;
+
+        const items = cd.items;
+        if (items) {
+          for (let i = 0; i < items.length; i++) {
+            if (items[i].type.indexOf('image') !== -1) {
+              e.preventDefault();
+              const file = items[i].getAsFile();
+              if (file) {
+                saveEditorSelection();
+                await insertImageFile(file);
+              }
+              return;
             }
-            return;
           }
+        }
+
+        const htmlData = cd.getData('text/html');
+        if (htmlData && htmlData.trim()) {
+          e.preventDefault();
+          const cleanedHtml = sanitizePastedHtmlFragment(htmlData);
+          if (cleanedHtml) {
+            document.execCommand('insertHTML', false, cleanedHtml);
+            cleanEditorTypography(editor, { preserveCustomSizes: true, keepHeadingSizes: false });
+            syncBlockPlaceholderStates(editor);
+            saveEditorSelection();
+            updateToolbarActiveState();
+            scheduleAutoSave();
+          }
+          return;
         }
       });
 
