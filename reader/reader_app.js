@@ -116,7 +116,7 @@
       const link = document.createElement('link');
       link.id = 'rdr-styles-link';
       link.rel = 'stylesheet';
-      link.href = 'reader/reader.css?v=2.0';
+      link.href = 'reader/reader.css?v=2.1';
       document.head.appendChild(link);
     }
 
@@ -510,7 +510,10 @@
     if (root.dataset.view === 'study' && !(await leaveStudyOk())) return;
     await closeBook();
     stopListen();
-    if (TTS) TTS.stop();
+    if (TTS) {
+      if (typeof TTS.setContinuousMode === 'function') TTS.setContinuousMode(false);
+      TTS.stop();
+    }
     closeSheet();
     if (XP) XP.flush();
     root.classList.add('rdr-hidden');
@@ -901,6 +904,7 @@
     if (!L.items.length || !TTS) return;
     const token = ++L.token;
     L.playing = true;
+    if (typeof TTS.setContinuousMode === 'function') TTS.setContinuousMode(true);
     keepAwake(true);
     renderListen();
     const it = L.items[L.idx];
@@ -909,7 +913,7 @@
     const nextStep = () => {
       if (token !== L.token) return;
       if (k >= steps.length) {
-        const endGap = document.visibilityState === 'hidden' ? 80 : 1200;
+        const endGap = document.visibilityState === 'hidden' ? 40 : 1100;
         setTimeout(() => finishItem(token), endGap);
         return;
       }
@@ -920,18 +924,29 @@
         lang: st.lang,
         onstart: () => {
           if (token !== L.token) return;
-          // 현재 단계 음성이 재생을 시작한 뒤에 다음 단계들을 미리 합성
-          steps.slice(curIdx + 1, curIdx + 3).forEach((s) => TTS.prefetch(s.text, { lang: s.lang }));
-          if (curIdx >= steps.length - 1 && L.items[L.idx + 1]) {
-            stepsFor(L.items[L.idx + 1]).slice(0, 2).forEach((s) => TTS.prefetch(s.text, { lang: s.lang }));
+          // 현재 단계 음성이 재생을 시작한 뒤에 다음 단계들과 이후 문장들을 넉넉히 미리 합성
+          steps.slice(curIdx + 1, curIdx + 5).forEach((s) => TTS.prefetch(s.text, { lang: s.lang }));
+          for (let lookItem = 1; lookItem <= 3; lookItem++) {
+            const nextIt = L.items[L.idx + lookItem];
+            if (nextIt) {
+              stepsFor(nextIt).slice(0, 3).forEach((s) => TTS.prefetch(s.text, { lang: s.lang }));
+            }
           }
         },
         onend: () => {
           if (token !== L.token) return;
           if (document.visibilityState === 'hidden') nextStep();
-          else setTimeout(nextStep, st.lang === 'en' ? 600 : 450);
+          else setTimeout(nextStep, st.lang === 'en' ? 550 : 400);
         },
-        onerror: () => { if (token === L.token) { pauseListen(); toast('음성을 재생하지 못했습니다.'); } }
+        onerror: () => {
+          if (token !== L.token) return;
+          if (document.visibilityState === 'hidden' && k < steps.length) {
+            setTimeout(nextStep, 250);
+            return;
+          }
+          pauseListen();
+          if (document.visibilityState !== 'hidden') toast('음성을 재생하지 못했습니다.');
+        }
       });
     };
     nextStep();
@@ -949,6 +964,7 @@
     L.playing = false;
     L.token++;
     L.idx = 0;
+    if (TTS && !AB.playing && typeof TTS.setContinuousMode === 'function') TTS.setContinuousMode(false);
     keepAwake(false);
     renderListen();
     if (XP && XP.available() && L.heard.size >= Math.min(3, L.items.length) && XP.once(`listen-${API.today()}`)) {
@@ -960,7 +976,10 @@
   function pauseListen() {
     L.token++;
     L.playing = false;
-    if (TTS) TTS.stop();
+    if (TTS) {
+      if (!AB.playing && typeof TTS.setContinuousMode === 'function') TTS.setContinuousMode(false);
+      TTS.stop();
+    }
     keepAwake(false);
     renderListen();
   }
@@ -969,7 +988,10 @@
     if (!L.playing) return;
     L.token++;
     L.playing = false;
-    if (TTS) TTS.stop();
+    if (TTS) {
+      if (!AB.playing && typeof TTS.setContinuousMode === 'function') TTS.setContinuousMode(false);
+      TTS.stop();
+    }
     keepAwake(false);
   }
 
@@ -1029,7 +1051,10 @@
   }
 
   function leaveWords() {
-    if (TTS) TTS.stop();
+    if (TTS) {
+      if (typeof TTS.setContinuousMode === 'function') TTS.setContinuousMode(false);
+      TTS.stop();
+    }
     showView('library');
     loadLibrary();
   }
@@ -2144,10 +2169,33 @@
   function preloadNextChapterAudio(nextSecIdx) {
     loadSpineSectionSentences(nextSecIdx).then((res) => {
       if (!res || !TTS) return;
-      res.sentences.slice(0, 2).forEach((s) => {
+      res.sentences.slice(0, 4).forEach((s) => {
         if (s && s.text) TTS.prefetch(s.text);
       });
     }).catch(() => {});
+  }
+
+  // 페이지 전환(rendition.display) 도중 갤럭시 측면 버튼으로 화면이 꺼지면 requestAnimationFrame 이 멈추므로 즉시 대기를 빠져나온다
+  function raceDisplayWithScreenOff(displayPromise, timeoutMs = 1500) {
+    if (document.visibilityState === 'hidden') {
+      return Promise.resolve({ interrupted: true });
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (interrupted) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        document.removeEventListener('visibilitychange', onVis);
+        resolve({ interrupted });
+      };
+      const onVis = () => {
+        if (document.visibilityState === 'hidden') finish(true);
+      };
+      const timer = setTimeout(() => finish(true), timeoutMs);
+      document.addEventListener('visibilitychange', onVis);
+      Promise.resolve(displayPromise).then(() => finish(false), () => finish(false));
+    });
   }
 
   function findFirstSentenceOnCurrentPage(contents, sentences) {
@@ -2317,18 +2365,37 @@
 
     while (AB.idx >= AB.sentences.length) {
       // 현재 챕터 끝 → 다음 스파인(챕터)으로 자동 이동하여 연속 재생
-      if (!isHidden) clearAudioHighlight();
+      if (document.visibilityState !== 'hidden') clearAudioHighlight();
       const nextSecIdx = AB.sectionIndex + 1;
       const nextSec = S.book && S.book.spine ? S.book.spine.get(nextSecIdx) : null;
       if (!nextSec || !S.rendition) {
         AB.playing = false;
+        if (TTS && !L.playing && typeof TTS.setContinuousMode === 'function') TTS.setContinuousMode(false);
         keepAwake(Boolean(L.playing));
         renderAudioBar();
-        if (!isHidden) toast('이 책의 마지막 문장까지 다 들었어요');
+        if (document.visibilityState !== 'hidden') toast('이 책의 마지막 문장까지 다 들었어요');
         return;
       }
 
-      if (isHidden) {
+      let useHiddenLoader = document.visibilityState === 'hidden';
+      if (!useHiddenLoader) {
+        AB.turningPage = true;
+        const dispRes = await raceDisplayWithScreenOff(S.rendition.display(nextSec.href), 1800);
+        AB.turningPage = false;
+        if (token !== AB.token || !AB.playing) return;
+        if (dispRes.interrupted || document.visibilityState === 'hidden') {
+          useHiddenLoader = true;
+        } else {
+          applyHighlights();
+          const contents = getActiveContents();
+          AB.sectionIndex = contents ? contents.sectionIndex : nextSecIdx;
+          AB.sectionHref = nextSec.href;
+          AB.sentences = extractSectionSentences(contents);
+          AB.idx = 0;
+        }
+      }
+
+      if (useHiddenLoader) {
         // 화면이 꺼진 상태에서는 iframe requestAnimationFrame 이 멈추므로 rendition.display 없이 스파인 문서를 직접 읽어 이어간다
         const loaded = await loadSpineSectionSentences(nextSecIdx);
         if (token !== AB.token || !AB.playing) return;
@@ -2345,23 +2412,6 @@
           href: loaded.href,
           cfi: (loaded.sentences[0] && loaded.sentences[0].cfi) || null
         };
-      } else {
-        AB.turningPage = true;
-        try {
-          await S.rendition.display(nextSec.href);
-        } catch (e) {
-          AB.turningPage = false;
-          pauseAudioBook();
-          return;
-        }
-        AB.turningPage = false;
-        if (token !== AB.token || !AB.playing) return;
-        applyHighlights();
-        const contents = getActiveContents();
-        AB.sectionIndex = contents ? contents.sectionIndex : nextSecIdx;
-        AB.sectionHref = nextSec.href;
-        AB.sentences = extractSectionSentences(contents);
-        AB.idx = 0;
       }
     }
 
@@ -2382,14 +2432,20 @@
       const contents = getActiveContents();
       if (contents && cur.cfi && !isSentenceVisibleInViewer(contents, cur.cfi) && S.rendition) {
         AB.turningPage = true;
-        try {
-          await S.rendition.display(cur.cfi);
-        } catch (e) { /* noop */ }
+        const dispRes = await raceDisplayWithScreenOff(S.rendition.display(cur.cfi), 1400);
         AB.turningPage = false;
         if (token !== AB.token || !AB.playing) return;
-        applyHighlights();
+        if (dispRes.interrupted || document.visibilityState === 'hidden') {
+          AB.deferredSync = {
+            sectionIndex: AB.sectionIndex,
+            href: AB.sectionHref,
+            cfi: cur.cfi || null
+          };
+        } else {
+          applyHighlights();
+        }
       }
-      if (cur.cfi) setAudioHighlight(cur.cfi);
+      if (document.visibilityState !== 'hidden' && cur.cfi) setAudioHighlight(cur.cfi);
     }
 
     const activeIdx = AB.idx;
@@ -2397,12 +2453,15 @@
       rate: S.rate,
       onstart: () => {
         if (token !== AB.token || !AB.playing) return;
-        // 현재 문장 소리가 먼저 나기 시작한 뒤에 다음 2문장을 순차적으로 미리 합성
-        for (let look = 1; look <= 2; look++) {
+        AB.consecutiveErrors = 0;
+        syncMediaSession();
+        // 화면 꺼짐 시에도 버퍼가 마르지 않도록 6~8문장(약 35~50초 분량)을 미리 합성
+        const lookAheadCount = document.visibilityState === 'hidden' ? 8 : 6;
+        for (let look = 1; look <= lookAheadCount; look++) {
           const ahead = AB.sentences[activeIdx + look];
           if (ahead && ahead.text) TTS.prefetch(ahead.text);
         }
-        if (activeIdx >= AB.sentences.length - 2) {
+        if (activeIdx >= AB.sentences.length - 5) {
           preloadNextChapterAudio(AB.sectionIndex + 1);
         }
       },
@@ -2414,11 +2473,18 @@
         if (document.visibilityState === 'hidden') {
           speakCurrentAudioSentence(token);
         } else {
-          setTimeout(() => speakCurrentAudioSentence(token), 80);
+          setTimeout(() => speakCurrentAudioSentence(token), 60);
         }
       },
       onerror: () => {
-        if (token !== AB.token) return;
+        if (token !== AB.token || !AB.playing) return;
+        AB.consecutiveErrors = (AB.consecutiveErrors || 0) + 1;
+        // 기호만 있는 문장이나 일시적 통신 흔들림에서는 바로 멈추지 않고 다음 문장으로 자동 복구 (3회 연속 실패 시에만 일시정지)
+        if (AB.consecutiveErrors < 3 && AB.idx + 1 < AB.sentences.length) {
+          AB.idx += 1;
+          setTimeout(() => speakCurrentAudioSentence(token), 250);
+          return;
+        }
         pauseAudioBook();
         if (document.visibilityState !== 'hidden') toast('음성을 재생하지 못했습니다.');
       }
@@ -2443,6 +2509,7 @@
 
     if (needInit && !prepareAudioForCurrentView(preferCfi)) {
       AB.playing = false;
+      if (typeof TTS.setContinuousMode === 'function' && !L.playing) TTS.setContinuousMode(false);
       renderAudioBar();
       toast('이 페이지에는 읽을 수 있는 영어 본문이 없습니다. 본문 페이지에서 눌러 주세요.');
       return;
@@ -2450,14 +2517,19 @@
 
     const token = ++AB.token;
     AB.playing = true;
-    keepAwake(true);
+    AB.consecutiveErrors = 0;
     renderAudioBar();
+    if (typeof TTS.setContinuousMode === 'function') TTS.setContinuousMode(true);
+    keepAwake(true);
     speakCurrentAudioSentence(token);
   }
 
   function syncAudioToCurrentPageAndPlay() {
     if (!AB.open || !AB.playing) return;
-    if (TTS) TTS.stop();
+    if (TTS) {
+      if (typeof TTS.setContinuousMode === 'function') TTS.setContinuousMode(true);
+      TTS.stop();
+    }
     const contents = getActiveContents();
     if (!contents) return;
     const sec = S.book && S.book.spine ? S.book.spine.get(contents.sectionIndex) : null;
@@ -2474,7 +2546,10 @@
     AB.token++;
     AB.playing = false;
     clearTimeout(AB.relocSyncTimer);
-    if (TTS) TTS.stop();
+    if (TTS) {
+      if (!L.playing && typeof TTS.setContinuousMode === 'function') TTS.setContinuousMode(false);
+      TTS.stop();
+    }
     keepAwake(Boolean(L.playing));
     renderAudioBar();
   }
@@ -2483,7 +2558,10 @@
     AB.token++;
     AB.playing = false;
     clearTimeout(AB.relocSyncTimer);
-    if (TTS) TTS.stop();
+    if (TTS) {
+      if (!L.playing && typeof TTS.setContinuousMode === 'function') TTS.setContinuousMode(false);
+      TTS.stop();
+    }
     clearAudioHighlight();
     if (hideBar) {
       AB.open = false;
@@ -2491,6 +2569,7 @@
       AB.sectionIndex = -1;
       AB.sectionHref = '';
       AB.idx = 0;
+      AB.consecutiveErrors = 0;
       AB.lastReadCfi = null;
       AB.deferredSync = null;
       AB.preloadedNext = null;
@@ -2531,8 +2610,10 @@
         AB.idx = hit;
         const token = ++AB.token;
         AB.playing = true;
-        keepAwake(true);
+        AB.consecutiveErrors = 0;
         renderAudioBar();
+        if (TTS && typeof TTS.setContinuousMode === 'function') TTS.setContinuousMode(true);
+        keepAwake(true);
         speakCurrentAudioSentence(token);
         return;
       }
@@ -2854,7 +2935,10 @@
 
   function openStudy(target, existing, initialWords) {
     if (AB.playing) pauseAudioBook();
-    if (TTS) TTS.stop();
+    if (TTS) {
+      if (typeof TTS.setContinuousMode === 'function') TTS.setContinuousMode(false);
+      TTS.stop();
+    }
     let spineIndex = target.spineIndex;
     if (spineIndex === undefined && S.book && target.href) {
       try { const sec = S.book.spine.get(target.href); if (sec) spineIndex = sec.index; } catch (e) { /* noop */ }
@@ -3351,7 +3435,10 @@
 
   async function backFromStudy() {
     if (!(await leaveStudyOk())) return;
-    if (TTS) TTS.stop();
+    if (TTS) {
+      if (typeof TTS.setContinuousMode === 'function') TTS.setContinuousMode(false);
+      TTS.stop();
+    }
     S.study = null;
     showView('reader');
   }
@@ -3372,7 +3459,10 @@
     const btn = $('#rdrStudyDone');
     btn.disabled = true;
     btn.textContent = '저장하는 중';
-    if (TTS) TTS.stop();
+    if (TTS) {
+      if (typeof TTS.setContinuousMode === 'function') TTS.setContinuousMode(false);
+      TTS.stop();
+    }
 
     const ex = st.existing;
     const now = new Date().toISOString();
@@ -3475,7 +3565,7 @@
       const link = document.createElement('link');
       link.id = 'rdr-styles-link';
       link.rel = 'stylesheet';
-      link.href = 'reader/reader.css?v=2.0';
+      link.href = 'reader/reader.css?v=2.1';
       document.head.appendChild(link);
     }
     return true;
