@@ -16,6 +16,8 @@
     selfRead: { xp: 2, label: '해석 없이 이해' },
     paraphrase: { xp: 3, label: '바꿔 쓰기' },
     paraphraseSame: { xp: 2, label: '뜻 그대로 바꿔 쓰기' },
+    translateTry: { xp: 3, label: '직접 번역해보기' },
+    translateSame: { xp: 2, label: '정확한 직접 번역' },
     listen: { xp: 3, label: '오늘의 문장 듣기' },
     word: { xp: 1, label: '단어 쓰기' },
     wordMastered: { xp: 3, label: '단어 외움' },

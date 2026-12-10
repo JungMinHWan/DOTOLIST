@@ -297,14 +297,31 @@
         row.paraphrase_text = record.paraphrase_text;
         row.paraphrase_feedback = record.paraphrase_feedback || null;
       }
+      if (record.user_translation) {
+        row.user_translation = record.user_translation;
+        row.translation_feedback = record.translation_feedback || null;
+      }
       const upsert = (r) => client().from('reader_sentences').upsert(r, { onConflict: 'book_id,cfi_range' }).select().single();
       let { data, error } = await upsert(row);
       let paraphraseSkipped = false;
-      // 바꿔 쓰기 칸(SQL)이 아직 없으면 그 부분만 빼고 저장
-      if (error && row.paraphrase_text && /paraphrase/i.test(String(error.message || ''))) {
-        delete row.paraphrase_task; delete row.paraphrase_text; delete row.paraphrase_feedback;
-        ({ data, error } = await upsert(row));
-        paraphraseSkipped = true;
+      let userTranslationSkipped = false;
+      // 바꿔 쓰기 또는 직접 번역 컬럼이 아직 없으면 해당 부분만 빼고 안전하게 저장
+      if (error && (row.paraphrase_text || row.user_translation)) {
+        const errMsg = String(error.message || '');
+        if (row.user_translation && /user_translation|translation_feedback/i.test(errMsg)) {
+          delete row.user_translation;
+          delete row.translation_feedback;
+          userTranslationSkipped = true;
+        }
+        if (row.paraphrase_text && /paraphrase/i.test(errMsg)) {
+          delete row.paraphrase_task;
+          delete row.paraphrase_text;
+          delete row.paraphrase_feedback;
+          paraphraseSkipped = true;
+        }
+        if (userTranslationSkipped || paraphraseSkipped) {
+          ({ data, error } = await upsert(row));
+        }
       }
       if (error) throw error;
 
@@ -337,7 +354,7 @@
         if (ins.error) throw ins.error;
         savedWords = ins.data || rows;
       }
-      return { ...data, words: savedWords, paraphraseSkipped };
+      return { ...data, words: savedWords, paraphraseSkipped, userTranslationSkipped };
     } catch (e) {
       throw wrap('학습 내용을 저장하지 못했습니다.', e);
     }

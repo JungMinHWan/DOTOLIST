@@ -12,6 +12,7 @@
  *        { "action": "translate", "sentence": "..." }
  *        { "action": "paraphrase_task", "sentence": "...", "exclude": ["이미 받은 과제"] }
  *        { "action": "paraphrase_check", "sentence": "...", "task": "...", "attempt": "..." }
+ *        { "action": "translation_check", "sentence": "...", "attempt": "내가 쓴 한국어 번역" }
  */
 
 /*
@@ -124,6 +125,29 @@ const TRANSLATE_PROMPT = (sentence) => `당신은 영어 소설을 한국어로 
 
 반드시 마크다운 없이 다음 JSON 한 개로만 답하세요:
 { "translation": "한국어 번역" }`;
+
+const TRANSLATION_CHECK_PROMPT = (sentence, attempt) => `당신은 영어 원서를 읽는 한국인 학습자의 친절하고 꼼꼼한 독해·번역 코치입니다.
+학습자가 아래 영어 문장을 스스로 읽고 한국어로 직접 번역해 보았습니다.
+
+영어 원문: ${sentence}
+학습자 번역: ${attempt}
+
+평가 기준:
+- meaning:
+  - "same": 원문의 핵심 의미와 뉘앙스를 정확하게 파악해 옮긴 경우 (직역이 아니어도 뜻이 통하는 자연스러운 의역이면 적극 "same"으로 인정하세요)
+  - "close": 전체적인 줄기는 맞지만 일부 수식어·시제·뉘앙스가 빠졌거나 살짝 어색하게 해석된 부분이 있는 경우
+  - "different": 주어·목적어 관계, 부정/긍정, 핵심 동사나 구문의 뜻을 잘못 파악해 의미가 달라진 경우
+- feedback: 학습자가 잘 파악한 점과 놓치거나 헷갈린 영어 표현(구문·단어·뉘앙스)을 한국어 1~2문장으로 친절하고 구체적으로 설명하세요.
+- refined: 학습자가 쓴 한국어 문장의 말투를 최대한 살리면서 틀리거나 어색한 부분만 자연스럽게 다듬은 문장 (학습자 번역이 이미 정확하고 자연스러우면 빈 문자열 "")
+- model_translation: 원문의 어조와 결을 살린 자연스러운 모범 한국어 번역 (따옴표 대사는 대사답게)
+
+반드시 마크다운 없이 다음 JSON 한 개로만 답하세요:
+{
+  "meaning": "same" | "close" | "different",
+  "feedback": "잘한 점과 다듬을 포인트를 짚어 주는 한국어 1~2문장",
+  "refined": "학습자 번역을 다듬은 문장 또는 빈 문자열",
+  "model_translation": "자연스러운 모범 한국어 번역"
+}`;
 
 const json = (status, payload) =>
   new Response(JSON.stringify(payload), {
@@ -327,6 +351,21 @@ export default async (req) => {
       feedback: str(d.feedback, 400),
       corrected: str(d.corrected, 1500),
       examples: (Array.isArray(d.examples) ? d.examples : []).map((e) => str(e, 1500)).filter(Boolean).slice(0, 3)
+    });
+  }
+
+  if (action === 'translation_check') {
+    const attempt = str(payload?.attempt, 2000);
+    if (!attempt) return json(400, { error: '번역한 문장을 먼저 입력해 주세요.' });
+    const r = await callGemini(apiKey, TRANSLATION_CHECK_PROMPT(sentence, attempt), QUALITY_MODELS);
+    if (!r.ok) return fail(r, '번역 피드백을 받지 못했습니다.');
+    const d = r.data || {};
+    const meaning = ['same', 'close', 'different'].includes(d.meaning) ? d.meaning : 'close';
+    return json(200, {
+      meaning,
+      feedback: str(d.feedback, 500),
+      refined: str(d.refined, 2000),
+      model_translation: str(d.model_translation, 2000)
     });
   }
 

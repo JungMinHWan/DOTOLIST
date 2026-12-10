@@ -116,7 +116,7 @@
       const link = document.createElement('link');
       link.id = 'rdr-styles-link';
       link.rel = 'stylesheet';
-      link.href = 'reader/reader.css?v=2.1';
+      link.href = 'reader/reader.css?v=2.2';
       document.head.appendChild(link);
     }
 
@@ -645,6 +645,8 @@
       [R.selfRead, '해석을 열지 않고 완료하면 추가'],
       [R.paraphrase, '과제에 맞게 바꿔 쓰고 확인받기'],
       [R.paraphraseSame, '바꿔 쓴 문장이 원문과 같은 뜻이면 추가'],
+      [R.translateTry, '문장을 직접 한글로 번역해 보기'],
+      [R.translateSame, '직접 번역한 문장의 뜻이 정확하면 추가'],
       [R.review, '학습한 문장을 다시 학습'],
       [R.listen, '학습한 문장을 끝까지 듣기 (하루 한 번)'],
       [R.word, '단어 쓰기에서 단어 하나 끝내기'],
@@ -2880,6 +2882,11 @@
         <div class="rdr-label">이전에 확인한 단어</div>
         ${words.map((w) => `<div class="rdr-record-word"><b>${esc(w.lemma || w.surface)}</b><span>${esc(w.dict_meaning || '')}</span>${w.context_meaning ? `<em>이 문장에서: ${esc(w.context_meaning)}</em>` : ''}</div>`).join('')}
       </div>` : ''}
+      ${rec.user_translation ? `<div class="rdr-record-para rdr-record-user-trans">
+        <div class="rdr-label">내가 번역한 문장</div>
+        <p>${esc(rec.user_translation)}</p>
+        ${rec.translation_feedback && TRANS_VERDICT[rec.translation_feedback.meaning] ? `<span class="rdr-verdict ${TRANS_VERDICT[rec.translation_feedback.meaning].cls}">${TRANS_VERDICT[rec.translation_feedback.meaning].label}</span>` : ''}
+      </div>` : ''}
       ${rec.paraphrase_text ? `<div class="rdr-record-para">
         <div class="rdr-label">내가 바꿔 쓴 문장${rec.paraphrase_task ? ` · ${esc(rec.paraphrase_task)}` : ''}</div>
         <p>${esc(rec.paraphrase_text)}</p>
@@ -2943,6 +2950,8 @@
     if (spineIndex === undefined && S.book && target.href) {
       try { const sec = S.book.spine.get(target.href); if (sec) spineIndex = sec.index; } catch (e) { /* noop */ }
     }
+    const hasSavedTrans = Boolean(existing && existing.user_translation);
+    const hasSavedPara = Boolean(existing && existing.paraphrase_text);
     S.study = {
       existing,
       cfi: target.cfi,
@@ -2952,8 +2961,8 @@
       chapter: target.chapter || chapterFor(target.href) || '',
       words: (existing && existing.words ? existing.words : (initialWords || [])).map((w) => ({ ...w, status: 'done' })),
       typed: '',
-      typingOpen: T.wordCount(target.text) <= LONG_SENTENCE_WORDS,
-      writeTab: 'copy',
+      typingOpen: T.wordCount(target.text) <= LONG_SENTENCE_WORDS || hasSavedTrans || hasSavedPara,
+      writeTab: hasSavedTrans && !hasSavedPara ? 'trans' : 'copy',
       para: {
         task: existing && existing.paraphrase_task ? existing.paraphrase_task : null,
         hint: '', example: '',
@@ -2964,6 +2973,12 @@
         feedback: (existing && existing.paraphrase_feedback) || null,
         checkedNow: false,
         exampleShown: false
+      },
+      transTry: {
+        text: (existing && existing.user_translation) || '',
+        checking: false,
+        feedback: (existing && existing.translation_feedback) || null,
+        checkedNow: false
       },
       translation: existing ? existing.translation : null,
       translationViewed: false,
@@ -3074,27 +3089,42 @@
     if (tb) tb.onclick = showTranslation;
   }
 
-  // ---------------- 직접 써보기: 따라 쓰기 / 바꿔 쓰기 ----------------
+  // ---------------- 직접 써보기: 따라 쓰기 / 바꿔 쓰기 / 번역해보기 ----------------
   const VERDICT = {
     same: { label: '같은 뜻', cls: 'rdr-verdict-same' },
     close: { label: '조금 달라요', cls: 'rdr-verdict-close' },
     different: { label: '뜻이 달라졌어요', cls: 'rdr-verdict-diff' }
   };
 
+  const TRANS_VERDICT = {
+    same: { label: '정확해요', cls: 'rdr-verdict-same' },
+    close: { label: '거의 맞아요', cls: 'rdr-verdict-close' },
+    different: { label: '다시 살펴봐요', cls: 'rdr-verdict-diff' }
+  };
+
   function renderWriteCard() {
     const st = S.study;
     const card = $('#rdrWriteCard');
     if (!st || !card) return;
+    const isTabOn = (key) => st.typingOpen && st.writeTab === key;
     const tabs = `
       <div class="rdr-seg rdr-seg-tabs" role="tablist" aria-label="쓰기 방식">
-        <button role="tab" class="${st.writeTab === 'copy' ? 'on' : ''}" data-wtab="copy">따라 쓰기</button>
-        <button role="tab" class="${st.writeTab === 'para' ? 'on' : ''}" data-wtab="para">바꿔 쓰기</button>
+        <button role="tab" class="${isTabOn('copy') ? 'on' : ''}" data-wtab="copy">따라 쓰기</button>
+        <button role="tab" class="${isTabOn('para') ? 'on' : ''}" data-wtab="para">바꿔 쓰기</button>
+        <button role="tab" class="${isTabOn('trans') ? 'on' : ''}" data-wtab="trans">번역해보기</button>
       </div>`;
     if (!st.typingOpen) {
       card.innerHTML = `
-        <div class="rdr-card-head"><span class="rdr-label">직접 써보기</span><button class="rdr-link-btn" id="rdrTypeOpen">펼치기</button></div>
-        <p class="rdr-hint">긴 문장이라 접어 두었어요. 따라 쓰기와 바꿔 쓰기는 필요할 때만 해 보세요.</p>`;
-      $('#rdrTypeOpen').onclick = () => { st.typingOpen = true; renderWriteCard(); };
+        <div class="rdr-card-head"><span class="rdr-label">직접 써보기</span>${tabs}</div>
+        <p class="rdr-hint">긴 문장이라 접어 두었어요. 원하는 탭을 누르면 바로 펼쳐서 연습할 수 있어요.</p>`;
+      card.querySelectorAll('[data-wtab]').forEach((b) => {
+        b.onclick = () => {
+          st.typingOpen = true;
+          st.writeTab = b.dataset.wtab;
+          renderWriteCard();
+          if (st.writeTab === 'para' && !st.para.task && !st.para.loadingTask) requestParaTask();
+        };
+      });
       return;
     }
     card.innerHTML = `
@@ -3108,6 +3138,7 @@
       };
     });
     if (st.writeTab === 'copy') renderCopyBody();
+    else if (st.writeTab === 'trans') renderTransTryBody();
     else renderParaBody();
   }
 
@@ -3207,6 +3238,71 @@
       if (S.study === st) toast(userMessage(e, '피드백을 받지 못했습니다.'));
     } finally {
       if (S.study === st) { p.checking = false; renderParaBody(); }
+    }
+  }
+
+  function renderTransTryBody() {
+    const st = S.study;
+    const tr = st.transTry;
+    const f = tr.feedback;
+    const v = f ? (TRANS_VERDICT[f.meaning] || TRANS_VERDICT.close) : null;
+    const showRefined = f && f.refined && f.refined.trim() && f.refined.trim() !== tr.text.trim();
+
+    $('#rdrWriteBody').innerHTML = `
+      <textarea class="rdr-input rdr-textarea rdr-textarea-ko" id="rdrTransTryInput" rows="3" placeholder="위 영어 문장을 스스로 이해한 대로 자연스러운 한글로 번역해 보세요">${esc(tr.text)}</textarea>
+      <div class="rdr-para-actions">
+        <span class="rdr-hint" style="margin:0;">아래 해석을 보기 전에 먼저 내 힘으로 옮겨 보세요</span>
+        <button class="rdr-btn rdr-btn-green-soft rdr-btn-sm" id="rdrTransTryCheck" ${tr.checking ? 'disabled' : ''}>${tr.checking ? '확인하는 중' : (f ? '다시 확인' : '확인')}</button>
+      </div>
+      ${f ? `<div class="rdr-para-feedback">
+        <span class="rdr-verdict ${v.cls}">${v.label}</span>
+        ${f.feedback ? `<p class="rdr-para-fb-text">${esc(f.feedback)}</p>` : ''}
+        ${showRefined ? `<div class="rdr-para-row rdr-para-row-ko"><span>내 번역을 다듬으면</span><p>${esc(f.refined)}</p></div>` : ''}
+        ${f.model_translation ? `<div class="rdr-para-row rdr-para-row-ko"><span>자연스러운 모범 해석</span><p>${esc(f.model_translation)}</p></div>` : ''}
+      </div>` : ''}`;
+
+    const input = $('#rdrTransTryInput');
+    input.addEventListener('input', () => {
+      tr.text = input.value;
+      st.dirty = true;
+    });
+    input.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        checkUserTranslation();
+      }
+    });
+    $('#rdrTransTryCheck').onclick = checkUserTranslation;
+  }
+
+  async function checkUserTranslation() {
+    const st = S.study;
+    const tr = st.transTry;
+    const input = $('#rdrTransTryInput');
+    if (input) tr.text = input.value;
+    if (!tr.text.trim()) {
+      toast('직접 번역한 한글 문장을 먼저 입력해 주세요.');
+      return;
+    }
+    if (tr.checking) return;
+    tr.checking = true;
+    renderTransTryBody();
+    try {
+      const d = await API.ai('translation_check', { sentence: st.text, attempt: tr.text.trim() });
+      if (S.study !== st) return;
+      tr.feedback = d;
+      tr.checkedNow = true;
+      // 스스로 번역한 뒤 받은 모범 해석은 저장용으로만 채워 두고, '해석 보기'를 먼저 누른 것으로 처리하지 않는다
+      if (d.model_translation && !st.translation) {
+        st.translation = d.model_translation;
+      }
+    } catch (e) {
+      if (S.study === st) toast(userMessage(e, '번역 피드백을 받지 못했습니다.'));
+    } finally {
+      if (S.study === st) {
+        tr.checking = false;
+        if (st.writeTab === 'trans') renderTransTryBody();
+      }
     }
   }
 
@@ -3428,7 +3524,7 @@
     if (!st || !st.dirty) return true;
     return confirmSheet({
       title: '학습을 저장하지 않고 돌아갈까요?',
-      body: '입력한 단어와 따라 쓰기 내용이 저장되지 않습니다.',
+      body: '입력한 단어와 직접 써본 내용이 저장되지 않습니다.',
       ok: '돌아가기'
     });
   }
@@ -3490,6 +3586,11 @@
       record.paraphrase_text = para.text.trim();
       record.paraphrase_feedback = para.feedback || null;
     }
+    const transTry = st.transTry;
+    if (transTry && transTry.text.trim()) {
+      record.user_translation = transTry.text.trim();
+      record.translation_feedback = transTry.feedback || null;
+    }
     const words = st.words
       .filter((w) => w.status === 'done' || w.status === 'error')
       .map((w) => ({
@@ -3518,6 +3619,12 @@
         if (para && para.checkedNow && para.feedback) {
           if (para.feedback.task_done !== false) parts.push(XP.RULES.paraphrase);
           if (para.feedback.meaning === 'same') parts.push(XP.RULES.paraphraseSame);
+        }
+        if (transTry && transTry.text.trim() && (transTry.checkedNow || !ex || !ex.user_translation)) {
+          parts.push(XP.RULES.translateTry);
+          if (transTry.checkedNow && transTry.feedback && transTry.feedback.meaning === 'same') {
+            parts.push(XP.RULES.translateSame);
+          }
         }
         gained = parts.reduce((a, r) => a + r.xp, 0);
         XP.award({ xp: gained, label: parts.length > 1 ? `${parts[0].label} 외 ${parts.length - 1}개` : parts[0].label });
@@ -3565,7 +3672,7 @@
       const link = document.createElement('link');
       link.id = 'rdr-styles-link';
       link.rel = 'stylesheet';
-      link.href = 'reader/reader.css?v=2.1';
+      link.href = 'reader/reader.css?v=2.2';
       document.head.appendChild(link);
     }
     return true;

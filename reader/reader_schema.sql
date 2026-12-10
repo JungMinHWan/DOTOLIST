@@ -149,3 +149,8 @@ ALTER TABLE public.reader_words
   ADD COLUMN IF NOT EXISTS last_reviewed_at TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS correct_count INT DEFAULT 0,
   ADD COLUMN IF NOT EXISTS wrong_count INT DEFAULT 0;
+
+-- ---------- v2.2: 직접 한글로 번역해보기 ----------
+ALTER TABLE public.reader_sentences
+  ADD COLUMN IF NOT EXISTS user_translation TEXT,
+  ADD COLUMN IF NOT EXISTS translation_feedback JSONB;
