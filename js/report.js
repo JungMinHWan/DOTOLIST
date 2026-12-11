@@ -162,8 +162,81 @@
     });
   }
 
+  // 과거 formatBlock 오동작으로 <h1>~<h6> 안에 <ul>/<ol>/<div> 등이 통째로 감싸졌거나 <li> 안에 제목 태그가 들어간 구조를 자동 복구
+  function repairListHeadingCorruption(rootEl) {
+    if (!rootEl) return;
+
+    // 1) <h1>~<h6> 내부에 목록(ul/ol)이나 블록 요소가 통째로 들어간 경우 밖으로 분리
+    Array.from(rootEl.querySelectorAll('h1, h2, h3, h4, h5, h6')).forEach(heading => {
+      if (!heading.parentNode) return;
+      const hasBlockChild = Array.from(heading.children).some(ch =>
+        /^(UL|OL|TABLE|BLOCKQUOTE|HR|FIGURE|P|DIV)$/i.test(ch.tagName)
+      );
+      if (!hasBlockChild) return;
+
+      const parent = heading.parentNode;
+      const hTag = heading.tagName.toLowerCase();
+      let inlineRun = [];
+
+      const flushInlineAsHeading = () => {
+        if (!inlineRun.length) return;
+        const hasVisible = inlineRun.some(n => {
+          if (n.nodeType === Node.TEXT_NODE) return n.textContent.trim().length > 0;
+          if (n.nodeType === Node.ELEMENT_NODE) {
+            if (n.hasAttribute('data-report-sel-marker')) return true;
+            if (n.tagName === 'BR') return false;
+            return true;
+          }
+          return false;
+        });
+        if (hasVisible) {
+          const newH = document.createElement(hTag);
+          if (heading.style.textAlign) newH.style.textAlign = heading.style.textAlign;
+          inlineRun.forEach(n => newH.appendChild(n));
+          parent.insertBefore(newH, heading);
+        } else {
+          inlineRun.forEach(n => n.remove());
+        }
+        inlineRun = [];
+      };
+
+      Array.from(heading.childNodes).forEach(node => {
+        if (node.nodeType === Node.ELEMENT_NODE && /^(UL|OL|TABLE|BLOCKQUOTE|HR|FIGURE)$/i.test(node.tagName)) {
+          flushInlineAsHeading();
+          parent.insertBefore(node, heading);
+        } else if (node.nodeType === Node.ELEMENT_NODE && /^(P|DIV)$/i.test(node.tagName)) {
+          flushInlineAsHeading();
+          const newH = document.createElement(hTag);
+          if (node.style.textAlign || heading.style.textAlign) {
+            newH.style.textAlign = node.style.textAlign || heading.style.textAlign;
+          }
+          while (node.firstChild) newH.appendChild(node.firstChild);
+          node.remove();
+          if ((newH.textContent || '').trim() || newH.querySelector('[data-report-sel-marker], img')) {
+            parent.insertBefore(newH, heading);
+          }
+        } else {
+          inlineRun.push(node);
+        }
+      });
+
+      flushInlineAsHeading();
+      heading.remove();
+    });
+
+    // 2) <li> 내부에 <h1>~<h6> 태그가 중첩된 경우 일반 목록 텍스트로 풀어줌
+    Array.from(rootEl.querySelectorAll('li h1, li h2, li h3, li h4, li h5, li h6')).forEach(innerH => {
+      if (!innerH.parentNode) return;
+      while (innerH.firstChild) {
+        innerH.parentNode.insertBefore(innerH.firstChild, innerH);
+      }
+      innerH.remove();
+    });
+  }
+
   function cleanEditorTypography(rootEl, options = {}) {
     if (!rootEl) return;
+    repairListHeadingCorruption(rootEl);
     convertLegacyFontTags(rootEl);
     cleanInlineTypographyStylesInPlace(rootEl, options);
     unwrapRedundantSpans(rootEl);
@@ -1119,8 +1192,8 @@
     return true;
   }
 
-  // 하나의 <p>/<div> 안에 <br>로 여러 줄이 이어져 있을 때 각 줄을 개별 <p>로 분리하여 원하는 줄만 제목/본문 전환
-  function splitBlockOnDirectBr(blockEl) {
+  // 하나의 <p>/<div>/<li> 안에 <br>로 여러 줄이 이어져 있을 때 각 줄을 개별 요소(itemTag)로 분리
+  function splitElementOnDirectBr(blockEl, itemTag = 'p') {
     const directBrs = Array.from(blockEl.childNodes).filter(n => n.nodeType === Node.ELEMENT_NODE && n.tagName === 'BR');
     if (directBrs.length === 0) return [blockEl];
 
@@ -1136,30 +1209,174 @@
       }
     });
 
-    // 블록 맨 끝의 빈 보조 <br> 하나만 있는 꼬리 세그먼트는 빈 줄 증식을 막기 위해 제외
+    // 블록 맨 끝의 빈 보조 <br> 하나만 있는 꼬리 세그먼트(마커도 없는 경우)는 빈 줄 증식을 막기 위해 제외
     if (segments.length > 1 && segments[segments.length - 1].length === 0) {
       segments.pop();
     }
 
     const created = [];
     segments.forEach(segNodes => {
-      const p = document.createElement('p');
-      if (align) p.style.textAlign = align;
-      segNodes.forEach(n => p.appendChild(n));
-      const hasContent = Array.from(p.childNodes).some(n => {
+      const item = document.createElement(itemTag);
+      if (align) item.style.textAlign = align;
+      segNodes.forEach(n => item.appendChild(n));
+      const hasContent = Array.from(item.childNodes).some(n => {
         if (n.nodeType === Node.TEXT_NODE) return n.textContent.length > 0;
         if (n.nodeType === Node.ELEMENT_NODE && !n.hasAttribute('data-report-sel-marker')) return true;
         return false;
       });
       if (!hasContent) {
-        p.appendChild(document.createElement('br'));
+        item.appendChild(document.createElement('br'));
       }
-      parent.insertBefore(p, blockEl);
-      created.push(p);
+      parent.insertBefore(item, blockEl);
+      created.push(item);
     });
 
     blockEl.remove();
     return created;
+  }
+
+  function splitBlockOnDirectBr(blockEl) {
+    return splitElementOnDirectBr(blockEl, 'p');
+  }
+
+  // 글머리기호(ul)/번호목록(ol) 안의 특정 줄(li)에서 제목/본문을 선택했을 때,
+  // 이전 목록 항목들은 본문 크기 그대로 유지하고 현재 선택된 li 줄만 목록 밖의 독립 문단(<p>)으로 꺼낸다
+  function extractSelectedListItemsToTopLevel(editorEl, startMarker, endMarker) {
+    if (!editorEl || !startMarker) return;
+    // 표 셀이나 콜아웃/인용구 내부의 목록은 최상위로 꺼내지 않음
+    if (startMarker.closest('td, th, .report-callout, blockquote, .report-check-item, figure')) return;
+
+    const findTopList = (node) => {
+      let cur = node;
+      let topList = null;
+      while (cur && cur !== editorEl) {
+        if (cur.nodeType === Node.ELEMENT_NODE && /^(UL|OL)$/i.test(cur.tagName) && cur.parentNode === editorEl) {
+          topList = cur;
+          break;
+        }
+        cur = cur.parentNode;
+      }
+      return topList;
+    };
+
+    const findTopLiInList = (node, listEl) => {
+      let cur = node;
+      while (cur && cur !== listEl) {
+        if (cur.nodeType === Node.ELEMENT_NODE && cur.tagName === 'LI' && cur.parentNode === listEl) {
+          return cur;
+        }
+        cur = cur.parentNode;
+      }
+      return null;
+    };
+
+    const detachRangeFromSingleList = (listEl, sNode, eNode) => {
+      let sLi = sNode ? findTopLiInList(sNode, listEl) : null;
+      let eLi = eNode ? findTopLiInList(eNode, listEl) : null;
+
+      // li 내부에 Shift+Enter(<br>)로 줄바꿈한 상태라면 먼저 개별 li로 분리하여 현재 줄만 빠져나오게 처리
+      if (sLi && sLi.querySelector('br')) {
+        const sameLi = sLi === eLi;
+        cleanEditorTypography(sLi, { preserveCustomSizes: true, keepHeadingSizes: false });
+        splitElementOnDirectBr(sLi, 'li');
+        sLi = sNode ? findTopLiInList(sNode, listEl) : null;
+        eLi = sameLi ? (eNode ? findTopLiInList(eNode, listEl) : sLi) : (eNode ? findTopLiInList(eNode, listEl) : null);
+      }
+      if (eLi && eLi !== sLi && eLi.querySelector('br')) {
+        cleanEditorTypography(eLi, { preserveCustomSizes: true, keepHeadingSizes: false });
+        splitElementOnDirectBr(eLi, 'li');
+        eLi = eNode ? findTopLiInList(eNode, listEl) : null;
+      }
+
+      const allLis = Array.from(listEl.children).filter(ch => ch.tagName === 'LI');
+      if (!allLis.length) return;
+
+      const firstIdx = sLi ? allLis.indexOf(sLi) : 0;
+      const lastIdx = eLi ? allLis.indexOf(eLi) : (sLi ? firstIdx : allLis.length - 1);
+      if (firstIdx < 0 || lastIdx < firstIdx) return;
+
+      const beforeLis = allLis.slice(0, firstIdx);
+      const targetLis = allLis.slice(firstIdx, lastIdx + 1);
+      const afterLis = allLis.slice(lastIdx + 1);
+
+      let insertAnchor = listEl;
+      const insertAfter = (newNode) => {
+        insertAnchor.after(newNode);
+        insertAnchor = newNode;
+      };
+
+      // 중첩 하위 목록(ul > li > ul > li) 안의 마지막 줄에서 제목을 선택한 경우 해당 하위 li만 깔끔히 꺼낸다
+      const directMarkerLi = sNode && sNode.closest ? sNode.closest('li') : null;
+      if (
+        directMarkerLi &&
+        directMarkerLi !== sLi &&
+        (!eNode || eNode === sNode || (eNode.closest && eNode.closest('li') === directMarkerLi))
+      ) {
+        if (directMarkerLi.querySelector('br')) {
+          cleanEditorTypography(directMarkerLi, { preserveCustomSizes: true, keepHeadingSizes: false });
+          splitElementOnDirectBr(directMarkerLi, 'li');
+        }
+        const leafLi = sNode.closest('li');
+        if (leafLi) {
+          const parentSubList = leafLi.parentElement;
+          const p = document.createElement('p');
+          while (leafLi.firstChild) p.appendChild(leafLi.firstChild);
+          const hasVis = Array.from(p.childNodes).some(n =>
+            (n.nodeType === Node.TEXT_NODE && n.textContent.length > 0) ||
+            (n.nodeType === Node.ELEMENT_NODE && !n.hasAttribute('data-report-sel-marker'))
+          );
+          if (!hasVis) p.appendChild(document.createElement('br'));
+          leafLi.remove();
+          if (parentSubList && !parentSubList.querySelector('li')) parentSubList.remove();
+          listEl.after(p);
+          return;
+        }
+      }
+
+      targetLis.forEach(li => {
+        const p = document.createElement('p');
+        const preservedSubLists = [];
+        if (li.style.textAlign) p.style.textAlign = li.style.textAlign;
+        while (li.firstChild) {
+          const ch = li.firstChild;
+          if (ch.nodeType === Node.ELEMENT_NODE && /^(UL|OL)$/i.test(ch.tagName)) {
+            preservedSubLists.push(ch);
+            li.removeChild(ch);
+          } else {
+            p.appendChild(ch);
+          }
+        }
+        const hasVisible = Array.from(p.childNodes).some(n => {
+          if (n.nodeType === Node.TEXT_NODE) return n.textContent.length > 0;
+          if (n.nodeType === Node.ELEMENT_NODE && !n.hasAttribute('data-report-sel-marker')) return true;
+          return false;
+        });
+        if (!hasVisible) p.appendChild(document.createElement('br'));
+        li.remove();
+        insertAfter(p);
+        preservedSubLists.forEach(sub => insertAfter(sub));
+      });
+
+      if (afterLis.length > 0) {
+        const afterList = document.createElement(listEl.tagName.toLowerCase());
+        afterLis.forEach(li => afterList.appendChild(li));
+        insertAfter(afterList);
+      }
+
+      if (beforeLis.length === 0) {
+        listEl.remove();
+      }
+    };
+
+    const startList = findTopList(startMarker);
+    const endList = endMarker ? findTopList(endMarker) : startList;
+
+    if (startList && startList === endList) {
+      detachRangeFromSingleList(startList, startMarker, endMarker || startMarker);
+    } else {
+      if (startList) detachRangeFromSingleList(startList, startMarker, null);
+      if (endList && endList !== startList) detachRangeFromSingleList(endList, null, endMarker);
+    }
   }
 
   function stripBlockInlineSizeOverrides(blockEl) {
@@ -1208,7 +1425,11 @@
     if (!editor.contains(liveRange.commonAncestorContainer)) return;
 
     const { startMarker, endMarker } = insertSelectionMarkers(liveRange);
+    // 먼저 기존에 제목 태그 안에 목록이 잘못 묶여 있던 구조가 있다면 깨끗하게 풀어준다
+    repairListHeadingCorruption(editor);
     wrapBareTopLevelInlineNodes(editor);
+    // 글머리기호/번호목록 안의 줄에서 제목·본문을 선택한 경우 현재 줄만 목록 밖으로 분리한다
+    extractSelectedListItemsToTopLevel(editor, startMarker, endMarker);
 
     const findTopChild = (node) => {
       let cur = node;
@@ -1270,11 +1491,8 @@
       });
       restoreSelectionFromMarkers(editor);
     } else {
-      // 표 셀이나 특수 박스 내부 등 최상위 문단이 아닌 경우 폴백
+      // 표 셀이나 콜아웃/인용구 등 특수 컨테이너 내부에서는 전체 박스가 제목 태그로 감싸지지 않도록 안전하게 마커만 복원
       restoreSelectionFromMarkers(editor);
-      try {
-        document.execCommand('formatBlock', false, targetTag);
-      } catch (_) {}
     }
 
     const headingSelect = document.getElementById('reportHeadingSelect');

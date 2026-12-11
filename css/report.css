@@ -660,9 +660,13 @@
 .report-editor-content ol {
   margin: 8px 0 12px 24px;
   padding: 0;
+  font-size: 15px;
+  font-weight: 400;
 }
 .report-editor-content li {
   margin-bottom: 4px;
+  font-size: 15px;
+  font-weight: 400;
   line-height: 1.7;
 }
 
