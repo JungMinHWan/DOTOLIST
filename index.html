@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="./css/vocab.css?v=1.2">
   <link rel="stylesheet" href="./css/english.css?v=1.0">
   <link rel="stylesheet" href="./css/ai_lexicon.css?v=1.3">
-  <link rel="stylesheet" href="./css/report.css?v=2.2">
+  <link rel="stylesheet" href="./css/report.css?v=2.3">
   <link rel="stylesheet" href="./css/meeting.css?v=2.5">
   <link rel="manifest" href="./manifest.json">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -652,6 +652,10 @@
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="12" x2="21" y2="12"></line></svg>
               <span>구분선</span>
             </button>
+            <button type="button" class="toolbar-btn" id="btnReportLink" title="하이퍼링크 삽입 (Ctrl+K)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
+              <span>링크</span>
+            </button>
             <button type="button" class="toolbar-btn" id="btnReportImage" title="이미지 첨부">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
               <span>이미지</span>
@@ -700,6 +704,25 @@
           </div>
         </div>
 
+        <!-- 하이퍼링크 삽입/수정 팝오버 -->
+        <div class="toolbar-popover report-link-popover" id="popoverLink" style="right: 0; left: auto;">
+          <div class="report-link-form">
+            <div class="report-link-field">
+              <label for="reportLinkTextInput">표시 글자</label>
+              <input type="text" class="report-link-input" id="reportLinkTextInput" placeholder="비워두면 주소 그대로 표시" autocomplete="off">
+            </div>
+            <div class="report-link-field">
+              <label for="reportLinkUrlInput">링크 주소</label>
+              <input type="url" class="report-link-input" id="reportLinkUrlInput" placeholder="https://example.com" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="report-link-actions">
+              <button type="button" class="report-link-btn danger" id="btnRemoveLinkPopover" style="display: none;">링크 해제</button>
+              <button type="button" class="report-link-btn" id="btnCancelLinkPopover">취소</button>
+              <button type="button" class="report-link-btn primary" id="btnConfirmLinkPopover">적용</button>
+            </div>
+          </div>
+        </div>
+
         <!-- 표 셀 클릭 시 표시되는 컨텍스트 바 -->
         <div class="report-context-bar" id="reportTableContextBar">
           <span class="context-bar-label">표 편집</span>
@@ -745,6 +768,16 @@
           <button type="button" class="context-btn" data-img-action="line-below">아래 글쓰기</button>
           <button type="button" class="context-btn accent" data-img-action="edit-sketch">필기 덧그리기</button>
           <button type="button" class="context-btn danger" data-img-action="del-img">이미지 삭제</button>
+        </div>
+
+        <!-- 하이퍼링크 클릭 시 표시되는 컨텍스트 바 -->
+        <div class="report-context-bar" id="reportLinkContextBar">
+          <span class="context-bar-label">링크</span>
+          <span class="report-link-preview-url" id="reportLinkPreviewUrl"></span>
+          <button type="button" class="context-btn accent" data-link-action="open">새 탭으로 열기</button>
+          <button type="button" class="context-btn" data-link-action="copy">주소 복사</button>
+          <button type="button" class="context-btn" data-link-action="edit">수정</button>
+          <button type="button" class="context-btn danger" data-link-action="unlink">링크 해제</button>
         </div>
       </div>
 
@@ -1909,7 +1942,7 @@
   <script src="./js/ai_lexicon_v2.js?v=3.8"></script>
   <script src="./js/app.js?v=8.1"></script>
   <script src="./js/meeting.js?v=2.7"></script>
-  <script src="./js/report.js?v=2.3"></script>
+  <script src="./js/report.js?v=2.4"></script>
   <script src="./js/tetris.js?v=2.1"></script>
   <script src="./js/nap.js?v=1.2"></script>
   <script src="./js/math.js"></script>

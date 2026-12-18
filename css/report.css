@@ -406,6 +406,83 @@
   cursor: pointer;
 }
 
+/* 하이퍼링크 삽입/수정 팝오버 */
+.report-link-popover {
+  width: min(320px, calc(100vw - 36px));
+  padding: 12px;
+}
+.report-link-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.report-link-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.report-link-field label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #475569;
+}
+.report-link-input {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  font-size: 13px;
+  color: #0f172a;
+  outline: none;
+  background: #f8fafc;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.report-link-input:focus {
+  border-color: var(--theme-primary);
+  background: #ffffff;
+}
+.report-link-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 2px;
+}
+.report-link-btn {
+  padding: 5px 11px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.report-link-btn:hover {
+  background: #f1f5f9;
+}
+.report-link-btn.primary {
+  background: var(--theme-primary);
+  border-color: var(--theme-primary);
+  color: #ffffff;
+}
+.report-link-btn.danger {
+  margin-right: auto;
+  border-color: #fecaca;
+  background: #fff5f5;
+  color: #dc2626;
+}
+.report-link-preview-url {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #93c5fd;
+  font-size: 11.5px;
+  font-weight: 500;
+  margin-right: 2px;
+}
+
 /* 표/이미지 선택 시 컨텍스트 미니 툴바 */
 .report-context-bar {
   display: none;
@@ -655,6 +732,19 @@
 .report-editor-content strike,
 .report-editor-content del {
   text-decoration: line-through;
+}
+.report-editor-content a {
+  color: #2563eb !important;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1.5px;
+  cursor: pointer;
+  word-break: break-all;
+}
+.report-editor-content a:hover {
+  color: #1d4ed8 !important;
+  background: rgba(37, 99, 235, 0.08);
+  border-radius: 3px;
 }
 .report-editor-content ul,
 .report-editor-content ol {

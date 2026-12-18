@@ -16,6 +16,16 @@
   let selectedTableCells = [];
   let justFinishedMultiCellDrag = false;
   let activeImageElement = null;
+  let activeLinkElement = null;
+  let linkSavedRange = null;
+
+  function normalizeSafeLinkUrl(rawUrl) {
+    const trimmed = String(rawUrl || '').trim();
+    if (!trimmed) return '';
+    if (/^\s*(javascript|vbscript|data|file):/i.test(trimmed)) return '';
+    if (/^(https?:\/\/|mailto:|tel:)/i.test(trimmed)) return trimmed;
+    return `https://${trimmed}`;
+  }
 
   const DOC_MODE_CONFIG = {
     report: {
@@ -256,6 +266,16 @@
     body.querySelectorAll('*').forEach(el => {
       const tag = el.tagName;
       if (tag === 'IMG') return;
+      if (tag === 'A') {
+        const safeHref = normalizeSafeLinkUrl(el.getAttribute('href') || '');
+        if (safeHref) {
+          el.setAttribute('href', safeHref);
+          el.setAttribute('target', '_blank');
+          el.setAttribute('rel', 'noopener noreferrer');
+        } else {
+          el.removeAttribute('href');
+        }
+      }
 
       // 외부 사이트의 클래스/ID 제거 (에디터 고유 클래스는 유지)
       const keepClass =
@@ -1013,6 +1033,22 @@
     return 'P';
   }
 
+  function findAnchorAtCurrentSelection() {
+    const editor = document.getElementById('reportEditorContent');
+    if (!editor) return null;
+    const sel = window.getSelection();
+    let node = null;
+    if (sel && sel.rangeCount > 0 && editor.contains(sel.anchorNode)) {
+      node = sel.anchorNode;
+    } else if (savedSelectionRange && editor.contains(savedSelectionRange.startContainer)) {
+      node = savedSelectionRange.startContainer;
+    }
+    if (!node) return null;
+    const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    const anchor = el && el.closest ? el.closest('a[href]') : null;
+    return anchor && editor.contains(anchor) ? anchor : null;
+  }
+
   function updateToolbarActiveState() {
     const commands = [
       'bold',
@@ -1037,6 +1073,11 @@
     const headingSelect = document.getElementById('reportHeadingSelect');
     if (headingSelect && document.activeElement !== headingSelect) {
       headingSelect.value = detectCurrentHeadingTag();
+    }
+
+    const btnLink = document.getElementById('btnReportLink');
+    if (btnLink) {
+      btnLink.classList.toggle('active', Boolean(findAnchorAtCurrentSelection()));
     }
   }
 
@@ -3493,12 +3534,239 @@
     notifyToast('손필기 그림이 본문에 첨부되었습니다.');
   }
 
+  // === 하이퍼링크 삽입 / 수정 / 열기 / 해제 ===
+  function openSafeExternalLink(rawHref) {
+    const safeUrl = normalizeSafeLinkUrl(rawHref);
+    if (!safeUrl) {
+      notifyToast('열 수 없는 링크 주소입니다.');
+      return;
+    }
+    try {
+      window.open(safeUrl, '_blank', 'noopener,noreferrer');
+    } catch (_) {
+      window.location.href = safeUrl;
+    }
+  }
+
+  function showLinkContextBar(anchor) {
+    if (!anchor) return;
+    hideContextBars();
+    activeLinkElement = anchor;
+    const previewEl = document.getElementById('reportLinkPreviewUrl');
+    if (previewEl) {
+      previewEl.textContent = anchor.getAttribute('href') || '';
+      previewEl.title = anchor.getAttribute('href') || '';
+    }
+    const linkBar = document.getElementById('reportLinkContextBar');
+    if (linkBar) linkBar.classList.add('show');
+  }
+
+  function unlinkAnchorElement(anchor) {
+    const editor = document.getElementById('reportEditorContent');
+    if (!anchor || !anchor.parentNode || !editor || !editor.contains(anchor)) return;
+    const parent = anchor.parentNode;
+    let lastMoved = null;
+    while (anchor.firstChild) {
+      lastMoved = anchor.firstChild;
+      parent.insertBefore(lastMoved, anchor);
+    }
+    parent.removeChild(anchor);
+    activeLinkElement = null;
+    hideAllPopovers();
+    hideContextBars();
+    if (lastMoved) {
+      const sel = window.getSelection();
+      if (sel) {
+        try {
+          const r = document.createRange();
+          r.setStartAfter(lastMoved);
+          r.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(r);
+        } catch (_) {}
+      }
+    }
+    saveEditorSelection();
+    updateToolbarActiveState();
+    scheduleAutoSave();
+  }
+
+  function openLinkPopover(targetAnchor = null) {
+    const editor = document.getElementById('reportEditorContent');
+    const popLink = document.getElementById('popoverLink');
+    const textInput = document.getElementById('reportLinkTextInput');
+    const urlInput = document.getElementById('reportLinkUrlInput');
+    const removeBtn = document.getElementById('btnRemoveLinkPopover');
+    if (!editor || !popLink || !textInput || !urlInput) return;
+
+    saveEditorSelection();
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && editor.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+      const r = sel.getRangeAt(0);
+      if (!r.collapsed) {
+        linkSavedRange = r.cloneRange();
+      } else {
+        linkSavedRange = savedSelectionRange ? savedSelectionRange.cloneRange() : r.cloneRange();
+      }
+    } else if (lastNonCollapsedRange && editor.contains(lastNonCollapsedRange.commonAncestorContainer)) {
+      linkSavedRange = lastNonCollapsedRange.cloneRange();
+    } else if (savedSelectionRange && editor.contains(savedSelectionRange.commonAncestorContainer)) {
+      linkSavedRange = savedSelectionRange.cloneRange();
+    } else {
+      linkSavedRange = null;
+    }
+
+    const editingAnchor = (targetAnchor && editor.contains(targetAnchor)) ? targetAnchor : findAnchorAtCurrentSelection();
+    activeLinkElement = editingAnchor || null;
+
+    hideAllPopovers();
+    popLink.classList.add('show');
+
+    if (editingAnchor) {
+      textInput.value = (editingAnchor.textContent || '').trim();
+      urlInput.value = editingAnchor.getAttribute('href') || '';
+      if (removeBtn) removeBtn.style.display = 'inline-flex';
+    } else {
+      const selectedStr = linkSavedRange ? linkSavedRange.toString().replace(/\s+/g, ' ').trim() : '';
+      textInput.value = selectedStr;
+      urlInput.value = '';
+      if (removeBtn) removeBtn.style.display = 'none';
+    }
+
+    setTimeout(() => {
+      urlInput.focus();
+      urlInput.select();
+    }, 20);
+  }
+
+  function applyHyperlinkFromPopover() {
+    const editor = document.getElementById('reportEditorContent');
+    const textInput = document.getElementById('reportLinkTextInput');
+    const urlInput = document.getElementById('reportLinkUrlInput');
+    if (!editor || !urlInput) return;
+
+    const safeUrl = normalizeSafeLinkUrl(urlInput.value);
+    if (!safeUrl) {
+      notifyToast('연결할 링크 주소(예: https://example.com)를 입력해 주세요.');
+      urlInput.focus();
+      return;
+    }
+
+    const displayLabel = (textInput && textInput.value.trim()) ? textInput.value.trim() : safeUrl;
+
+    if (activeLinkElement && editor.contains(activeLinkElement)) {
+      activeLinkElement.setAttribute('href', safeUrl);
+      activeLinkElement.setAttribute('target', '_blank');
+      activeLinkElement.setAttribute('rel', 'noopener noreferrer');
+      activeLinkElement.textContent = displayLabel;
+
+      editor.focus({ preventScroll: true });
+      const sel = window.getSelection();
+      if (sel) {
+        const nextRange = document.createRange();
+        nextRange.setStartAfter(activeLinkElement);
+        nextRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+      }
+      showLinkContextBar(activeLinkElement);
+    } else {
+      editor.focus({ preventScroll: true });
+      const sel = window.getSelection();
+      let range = null;
+      if (linkSavedRange && editor.contains(linkSavedRange.commonAncestorContainer)) {
+        range = linkSavedRange.cloneRange();
+      } else if (sel && sel.rangeCount > 0 && editor.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+        range = sel.getRangeAt(0).cloneRange();
+      } else {
+        const fallbackP = ensureTrailingEditableParagraph(editor);
+        range = document.createRange();
+        range.setStart(fallbackP, 0);
+        range.collapse(true);
+      }
+
+      const phBlock = range.startContainer
+        ? ((range.startContainer.nodeType === Node.ELEMENT_NODE ? range.startContainer : range.startContainer.parentElement)?.closest?.('[data-placeholder]'))
+        : null;
+      if (phBlock && phBlock !== editor) {
+        phBlock.removeAttribute('data-empty');
+      }
+
+      const anchor = document.createElement('a');
+      anchor.setAttribute('href', safeUrl);
+      anchor.setAttribute('target', '_blank');
+      anchor.setAttribute('rel', 'noopener noreferrer');
+      anchor.textContent = displayLabel;
+
+      range.deleteContents();
+      if (
+        range.startContainer.nodeType === Node.ELEMENT_NODE &&
+        anchor.nextSibling &&
+        anchor.nextSibling.tagName === 'BR' &&
+        range.startContainer.childNodes.length === 2
+      ) {
+        anchor.nextSibling.remove();
+      }
+      range.insertNode(anchor);
+
+      if (sel) {
+        const nextRange = document.createRange();
+        nextRange.setStartAfter(anchor);
+        nextRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+      }
+    }
+
+    hideAllPopovers();
+    syncBlockPlaceholderStates(editor);
+    saveEditorSelection();
+    updateToolbarActiveState();
+    scheduleAutoSave();
+  }
+
+  async function handleLinkContextAction(action) {
+    const editor = document.getElementById('reportEditorContent');
+    if (!activeLinkElement || !editor || !editor.contains(activeLinkElement)) {
+      hideContextBars();
+      return;
+    }
+    const href = activeLinkElement.getAttribute('href') || '';
+    if (action === 'open') {
+      openSafeExternalLink(href);
+    } else if (action === 'copy') {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(href);
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = href;
+          ta.style.position = 'fixed';
+          ta.style.left = '-9999px';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+        }
+        notifyToast('링크 주소가 복사되었습니다.');
+      } catch (_) {
+        notifyToast('링크 주소 복사에 실패했습니다.');
+      }
+    } else if (action === 'edit') {
+      openLinkPopover(activeLinkElement);
+    } else if (action === 'unlink') {
+      unlinkAnchorElement(activeLinkElement);
+      notifyToast('링크가 해제되었습니다.');
+    }
+  }
+
   function hideAllPopovers() {
     document.querySelectorAll('.toolbar-popover').forEach(p => p.classList.remove('show'));
   }
 
   function hideContextBars() {
     activeTableCell = null;
+    activeLinkElement = null;
     clearSelectedTableCells();
     if (activeImageElement) {
       activeImageElement.classList.remove('selected-media');
@@ -3506,8 +3774,10 @@
     }
     const tableBar = document.getElementById('reportTableContextBar');
     const imgBar = document.getElementById('reportImageContextBar');
+    const linkBar = document.getElementById('reportLinkContextBar');
     if (tableBar) tableBar.classList.remove('show');
     if (imgBar) imgBar.classList.remove('show');
+    if (linkBar) linkBar.classList.remove('show');
   }
 
   // === 내보내기 1: 서식 유지 복사 (Rich Text Copy) ===
@@ -3558,6 +3828,9 @@
       const bg = el.style.backgroundColor ? `background-color:${el.style.backgroundColor};` : '';
       const align = el.style.textAlign || 'left';
       el.style.cssText = `${w}${h}${bg}border:1px solid #cbd5e1; padding:8px 10px; color:#191f28; text-align:${align};`;
+    });
+    clone.querySelectorAll('a[href]').forEach(el => {
+      el.style.cssText = 'color:#2563eb; text-decoration:underline;';
     });
     clone.querySelectorAll('.report-check-item').forEach(el => {
       const chk = el.querySelector('input.report-check-box');
@@ -4030,6 +4303,66 @@
       btnDivider.onclick = insertDivider;
     }
 
+    // 하이퍼링크 버튼 및 팝오버 바인딩
+    const btnLink = document.getElementById('btnReportLink');
+    const popLink = document.getElementById('popoverLink');
+    if (btnLink && popLink) {
+      bindNoBlurButton(btnLink);
+      btnLink.onclick = (e) => {
+        e.stopPropagation();
+        const isOpen = popLink.classList.contains('show');
+        if (isOpen) {
+          hideAllPopovers();
+        } else {
+          openLinkPopover(null);
+        }
+      };
+    }
+
+    const btnConfirmLinkPopover = document.getElementById('btnConfirmLinkPopover');
+    if (btnConfirmLinkPopover) {
+      btnConfirmLinkPopover.onclick = () => applyHyperlinkFromPopover();
+    }
+
+    const btnCancelLinkPopover = document.getElementById('btnCancelLinkPopover');
+    if (btnCancelLinkPopover) {
+      btnCancelLinkPopover.onclick = () => hideAllPopovers();
+    }
+
+    const btnRemoveLinkPopover = document.getElementById('btnRemoveLinkPopover');
+    if (btnRemoveLinkPopover) {
+      btnRemoveLinkPopover.onclick = () => {
+        if (activeLinkElement) {
+          unlinkAnchorElement(activeLinkElement);
+          notifyToast('링크가 해제되었습니다.');
+        } else {
+          hideAllPopovers();
+        }
+      };
+    }
+
+    ['reportLinkTextInput', 'reportLinkUrlInput'].forEach(inputId => {
+      const inp = document.getElementById(inputId);
+      if (inp) {
+        inp.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            applyHyperlinkFromPopover();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            hideAllPopovers();
+          }
+        });
+      }
+    });
+
+    document.querySelectorAll('[data-link-action]').forEach(btn => {
+      btn.onmousedown = (e) => e.preventDefault();
+      btn.onclick = function () {
+        handleLinkContextAction(this.dataset.linkAction);
+      };
+    });
+
     // 이미지 업로드
     const btnImage = document.getElementById('btnReportImage');
     const fileInput = document.getElementById('reportImageFileInput');
@@ -4286,6 +4619,12 @@
             scheduleAutoSave();
             return;
           }
+          // Cmd/Ctrl + K : 하이퍼링크 삽입/수정
+          if (code === 'KeyK' || keyLower === 'k' || keyLower === 'ㅏ' || e.keyCode === 75) {
+            e.preventDefault();
+            openLinkPopover(null);
+            return;
+          }
           // Cmd/Ctrl + S : 즉시 저장 (브라우저 웹페이지 저장 창 방지)
           if (code === 'KeyS' || keyLower === 's' || keyLower === 'ㄴ' || e.keyCode === 83) {
             e.preventDefault();
@@ -4457,10 +4796,18 @@
         if (justFinishedMultiCellDrag) {
           return;
         }
+        const anchor = e.target.closest('a[href]');
         const td = e.target.closest('td, th');
         const img = e.target.closest('img');
 
-        if (img) {
+        if (anchor && editor.contains(anchor)) {
+          if (e.metaKey || e.ctrlKey) {
+            e.preventDefault();
+            openSafeExternalLink(anchor.getAttribute('href'));
+            return;
+          }
+          showLinkContextBar(anchor);
+        } else if (img) {
           hideContextBars();
           activeImageElement = img;
           img.classList.add('selected-media');
@@ -4530,6 +4877,57 @@
                 saveEditorSelection();
                 await insertImageFile(file);
               }
+              return;
+            }
+          }
+        }
+
+        // 주소(URL) 단독 복사본 붙여넣기 시: 선택된 텍스트가 있으면 해당 글자에 링크를 걸고, 없으면 클릭 가능한 하이퍼링크로 자동 삽입
+        const plainData = (cd.getData('text/plain') || '').trim();
+        if (/^https?:\/\/[^\s<>"']+$/i.test(plainData)) {
+          const safePasteUrl = normalizeSafeLinkUrl(plainData);
+          const sel = window.getSelection();
+          if (safePasteUrl && sel && sel.rangeCount > 0 && editor.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+            const curRange = sel.getRangeAt(0);
+            const selectedText = curRange.toString().replace(/\s+/g, ' ').trim();
+            if (!curRange.collapsed && selectedText) {
+              e.preventDefault();
+              const a = document.createElement('a');
+              a.setAttribute('href', safePasteUrl);
+              a.setAttribute('target', '_blank');
+              a.setAttribute('rel', 'noopener noreferrer');
+              a.textContent = selectedText;
+              curRange.deleteContents();
+              curRange.insertNode(a);
+              const nextR = document.createRange();
+              nextR.setStartAfter(a);
+              nextR.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(nextR);
+              syncBlockPlaceholderStates(editor);
+              saveEditorSelection();
+              updateToolbarActiveState();
+              scheduleAutoSave();
+              return;
+            }
+            const htmlCheck = (cd.getData('text/html') || '').trim();
+            if (curRange.collapsed && (!htmlCheck || !/<a\b/i.test(htmlCheck))) {
+              e.preventDefault();
+              const a = document.createElement('a');
+              a.setAttribute('href', safePasteUrl);
+              a.setAttribute('target', '_blank');
+              a.setAttribute('rel', 'noopener noreferrer');
+              a.textContent = safePasteUrl;
+              curRange.insertNode(a);
+              const nextR = document.createRange();
+              nextR.setStartAfter(a);
+              nextR.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(nextR);
+              syncBlockPlaceholderStates(editor);
+              saveEditorSelection();
+              updateToolbarActiveState();
+              scheduleAutoSave();
               return;
             }
           }
